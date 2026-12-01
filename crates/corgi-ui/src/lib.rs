@@ -1,5 +1,5 @@
 //! `corgi-ui` — Lightweight design system, Vietnamese font loader, themes, and widgets
-//! for CorgiStudy in Pure Rust (`egui 0.29`).
+//! for Loafy in Pure Rust (`egui 0.29`).
 
 pub mod icons;
 pub mod metrics;
@@ -220,7 +220,7 @@ mod tests {
         toasts.success("Đã lưu ghi chú tiếng Việt!");
 
         run_frame(&ctx, RawInput::default(), |ctx, ui| {
-            ui.section_title("Học tập cùng CorgiStudy");
+            ui.section_title("Học tập cùng Loafy");
             ui.muted_label("Kiểm tra giao diện tiếng Việt có dấu đầy đủ: ă â đ ê ô ơ ư.");
             ui.space_sm();
 

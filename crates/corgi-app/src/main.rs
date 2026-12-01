@@ -7,7 +7,7 @@ mod stickers;
 mod views;
 
 fn load_app_icon() -> Option<egui::IconData> {
-    let bytes = include_bytes!("../../../assets/stickers/corgi_avatar.png");
+    let bytes = include_bytes!("../../../assets/icons/loafy.png");
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();

@@ -1,12 +1,12 @@
-# CorgiStudy (Pure Rust Edition)
+# Loafy
 
-**CorgiStudy Pure Rust** là ứng dụng quản lý học tập, tập trung và ôn luyện tất-cả-trong-một dành cho macOS, được viết lại hoàn toàn bằng **100% Pure Rust** (`edition = "2021"`, tương thích từ `rustc 1.81.0+`). Ứng dụng thay thế kiến trúc Electron/WebView nặng nề bằng giao diện đồ họa gốc siêu nhẹ (`eframe` + `glow`), khởi động tức thì, tiêu thụ cực ít RAM/CPU và giữ nguyên **100% tương thích ngược** với thư mục dữ liệu `CorgiStudy/` hiện có.
+**Loafy** là ứng dụng quản lý học tập, tập trung và ôn luyện dành cho macOS, Windows và Linux, được viết lại hoàn toàn bằng **100% Pure Rust** (`edition = "2021"`, tương thích từ `rustc 1.81.0+`). Ứng dụng thay thế kiến trúc Electron/WebView nặng nề bằng giao diện đồ họa gốc siêu nhẹ (`eframe` + `glow`), khởi động tức thì, tiêu thụ cực ít RAM/CPU và giữ nguyên **100% tương thích ngược** với thư mục dữ liệu `CorgiStudy/` hiện có.
 
 ---
 
 ## 1. Chiến lược tối ưu RAM, CPU & Dung lượng Binary
 
-CorgiStudy được thiết kế xoay quanh kỷ luật tiết kiệm tài nguyên nghiêm ngặt:
+Loafy được thiết kế xoay quanh kỷ luật tiết kiệm tài nguyên nghiêm ngặt:
 
 - **Backend đồ họa `glow` siêu gọn**: Sử dụng `eframe 0.29` với `default-features = false, features = ["glow"]` (OpenGL gốc trên macOS), loại bỏ hoàn toàn các thư viện cồng kềnh như `wgpu`, `resvg`/`usvg`, `font-kit` hay `syntect`.
 - **Font Subsetting nhúng trực tiếp (~160 KB tổng cộng)**: Tắt `default_fonts` của `egui` và chỉ nhúng 3 bộ font đã cắt gọn bằng `hb-subset` trong `assets/fonts/`:
@@ -143,12 +143,12 @@ Việc biên dịch và đóng gói bộ cài đặt cho cả 3 hệ điều hà
 
 1. **Tự động kiểm thử CI (`ci` job)**: Kích hoạt trên mọi `push` vào nhánh `main` và mọi `pull_request`, thực thi `cargo test --workspace` và `cargo clippy --workspace --all-targets -- -D warnings`.
 2. **Đóng gói & Phát hành đa nền tảng (`build-macos`, `build-linux`, `build-windows` → `publish-release`)**:
-   - **macOS (`macos-latest`)**: `CorgiStudy-macOS-arm64.dmg` (bộ cài kéo-thả vào `/Applications`, ký ad-hoc) và `CorgiStudy-macOS-arm64.zip` kèm `.sha256`.
-   - **Linux (`ubuntu-latest`)**: `CorgiStudy_<version>_amd64.deb` (`/usr/bin/corgistudy` + `.desktop` launcher) và `CorgiStudy-Linux-x86_64.tar.gz` kèm `.sha256`.
-   - **Windows (`windows-latest`)**: `CorgiStudy-Windows-x86_64-Setup.exe` (bộ cài Inno Setup chuẩn GUI không cần quyền Admin) và `CorgiStudy-Windows-x86_64.zip` kèm `.sha256`.
-   - **Phát hành theo phiên bản (Tag)**:
+   - **macOS (Apple Silicon và Intel)**: `Loafy-macOS-universal.dmg` (bộ cài kéo-thả vào `/Applications`, ký ad-hoc) và `Loafy-macOS-universal.zip` kèm `.sha256`.
+   - **Linux (`ubuntu-latest`)**: `Loafy_<version>_amd64.deb` (`/usr/bin/corgistudy` + `.desktop` launcher) và `Loafy-Linux-x86_64.tar.gz` kèm `.sha256`.
+   - **Windows (`windows-latest`)**: `Loafy-Windows-x86_64-Setup.exe` (bộ cài Inno Setup chuẩn GUI không cần quyền Admin) và `Loafy-Windows-x86_64.zip` kèm `.sha256`.
+   - **Phát hành theo phiên bản (Tag)**: cập nhật phiên bản trong `crates/corgi-app/Cargo.toml` rồi tạo tag tương ứng.
      ```bash
-     git tag v0.1.0
-     git push origin v0.1.0
+     git tag v1.1.1
+     git push origin v1.1.1
      ```
    - **Chạy thủ công (`workflow_dispatch`)**: Mở tab **Actions → CI & Multi-Platform Release → Run workflow** trên GitHub để tải trực tiếp gói cài đặt từ mục **Artifacts**.

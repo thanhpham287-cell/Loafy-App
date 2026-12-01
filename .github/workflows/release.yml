@@ -197,34 +197,45 @@ jobs:
     needs: ci
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary (corgi-app)
-        run: cargo build --release -p corgi-app
+      - name: Build Apple Silicon and Intel binaries
+        run: cargo build --release -p corgi-app --target aarch64-apple-darwin --target x86_64-apple-darwin
 
-      - name: Package macOS CorgiStudy.app, .dmg & .zip
+      - name: Package macOS Loafy.app, .dmg & .zip
         run: |
-          if [[ "$GITHUB_REF_NAME" == v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="0.1.0"
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "corgi-app") | .version')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match Loafy $VERSION" >&2
+            exit 1
           fi
 
           rm -rf dist dmg_stage
           mkdir -p dist dmg_stage
-          APP_BUNDLE="dmg_stage/CorgiStudy.app"
+          APP_BUNDLE="dmg_stage/Loafy.app"
           mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-          cp target/release/corgi-app "$APP_BUNDLE/Contents/MacOS/corgi-app"
-          chmod +x "$APP_BUNDLE/Contents/MacOS/corgi-app"
+          lipo -create target/aarch64-apple-darwin/release/corgi-app \
+            target/x86_64-apple-darwin/release/corgi-app -output "$APP_BUNDLE/Contents/MacOS/Loafy"
+          ARCHS=$(lipo -archs "$APP_BUNDLE/Contents/MacOS/Loafy")
+          if [[ "$ARCHS" != "x86_64 arm64" && "$ARCHS" != "arm64 x86_64" ]]; then
+            echo "Loafy must contain both Apple Silicon and Intel binaries (found: $ARCHS)" >&2
+            exit 1
+          fi
+          chmod +x "$APP_BUNDLE/Contents/MacOS/Loafy"
+          cp assets/icons/loafy.icns "$APP_BUNDLE/Contents/Resources/loafy.icns"
 
           cat << EOF > "$APP_BUNDLE/Contents/Info.plist"
           <?xml version="1.0" encoding="UTF-8"?>
@@ -232,9 +243,9 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>CFBundleName</key>
-            <string>CorgiStudy</string>
+            <string>Loafy</string>
             <key>CFBundleDisplayName</key>
-            <string>CorgiStudy</string>
+            <string>Loafy</string>
             <key>CFBundleIdentifier</key>
             <string>com.corgistudy.rust</string>
             <key>CFBundleVersion</key>
@@ -242,7 +253,9 @@ jobs:
             <key>CFBundleShortVersionString</key>
             <string>${VERSION}</string>
             <key>CFBundleExecutable</key>
-            <string>corgi-app</string>
+            <string>Loafy</string>
+            <key>CFBundleIconFile</key>
+            <string>loafy.icns</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>LSMinimumSystemVersion</key>
@@ -253,33 +266,39 @@ jobs:
           </plist>
           EOF
 
-          codesign --force --deep --sign - "$APP_BUNDLE"
+          plutil -lint "$APP_BUNDLE/Contents/Info.plist"
+          codesign --force --sign - "$APP_BUNDLE"
+          codesign --verify --strict "$APP_BUNDLE"
 
           # Create .zip archive
-          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "dist/CorgiStudy-macOS-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "dist/Loafy-macOS-universal.zip"
 
           # Create drag-and-drop .dmg installer
           ln -s /Applications dmg_stage/Applications
           for attempt in 1 2 3; do
-            if hdiutil create -volname "CorgiStudy" -srcfolder dmg_stage -ov -format UDZO "dist/CorgiStudy-macOS-arm64.dmg"; then
+            if hdiutil create -volname "Loafy" -srcfolder dmg_stage -ov -format UDZO "dist/Loafy-macOS-universal.dmg"; then
               break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              exit 1
             fi
             sleep 2
           done
 
-          (cd dist && shasum -a 256 CorgiStudy-macOS-arm64.dmg > CorgiStudy-macOS-arm64.dmg.sha256)
-          (cd dist && shasum -a 256 CorgiStudy-macOS-arm64.zip > CorgiStudy-macOS-arm64.zip.sha256)
+          hdiutil verify dist/Loafy-macOS-universal.dmg
+          (cd dist && shasum -a 256 Loafy-macOS-universal.dmg > Loafy-macOS-universal.dmg.sha256)
+          (cd dist && shasum -a 256 Loafy-macOS-universal.zip > Loafy-macOS-universal.zip.sha256)
           ls -lh dist/
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-macos-arm64
+          name: release-macos-universal
           path: |
-            dist/CorgiStudy-macOS-arm64.dmg
-            dist/CorgiStudy-macOS-arm64.dmg.sha256
-            dist/CorgiStudy-macOS-arm64.zip
-            dist/CorgiStudy-macOS-arm64.zip.sha256
+            dist/Loafy-macOS-universal.dmg
+            dist/Loafy-macOS-universal.dmg.sha256
+            dist/Loafy-macOS-universal.zip
+            dist/Loafy-macOS-universal.zip.sha256
           if-no-files-found: error
 
   build-linux:
@@ -322,18 +341,16 @@ jobs:
 
       - name: Package Linux .deb installer & .tar.gz archive
         run: |
-          if [[ "$GITHUB_REF_NAME" == v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="0.1.0"
-          fi
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "corgi-app") | .version')
 
           rm -rf dist deb_stage tar_stage
           mkdir -p dist
 
           # 1. Build Debian (.deb) package
           DEB_DIR="deb_stage/corgistudy_${VERSION}_amd64"
-          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications"
+          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications" \
+            "$DEB_DIR/usr/share/icons/hicolor/128x128/apps"
+          install -m 0644 assets/icons/loafy.png "$DEB_DIR/usr/share/icons/hicolor/128x128/apps/loafy.png"
           chmod 0755 "$DEB_DIR/DEBIAN"
 
           cp target/release/corgi-app "$DEB_DIR/usr/bin/corgistudy"
@@ -346,8 +363,8 @@ jobs:
           Priority: optional
           Architecture: amd64
           Depends: libc6, libasound2t64 | libasound2, libgl1, libx11-6, libxkbcommon0
-          Maintainer: CorgiStudy <thanhpc287@gmail.com>
-          Description: CorgiStudy Pure Rust - Study, Focus & Spaced Repetition Workspace
+          Maintainer: Loafy <thanhpc287@gmail.com>
+          Description: Loafy Pure Rust - Study, Focus & Spaced Repetition Workspace
            Lightweight native desktop study workspace featuring Eisenhower 2x2 Matrix,
            Pomodoro timer, Markdown Notes, SM-2 & FSRS Flashcards, GPA calculator,
            and Lo-fi + 4-channel Ambient Mixer.
@@ -357,29 +374,31 @@ jobs:
           cat << 'EOF' > "$DEB_DIR/usr/share/applications/corgistudy.desktop"
           [Desktop Entry]
           Type=Application
-          Name=CorgiStudy
+          Name=Loafy
           Comment=Pure Rust Study, Focus & Spaced Repetition Workspace
           Exec=/usr/bin/corgistudy
+          Icon=loafy
           Terminal=false
           Categories=Education;Office;Utility;
-          StartupWMClass=CorgiStudy
+          StartupWMClass=Loafy
           EOF
           chmod 0644 "$DEB_DIR/usr/share/applications/corgistudy.desktop"
 
-          DEB_FILE="CorgiStudy_${VERSION}_amd64.deb"
+          DEB_FILE="Loafy_${VERSION}_amd64.deb"
           dpkg-deb --build --root-owner-group "$DEB_DIR" "dist/${DEB_FILE}"
 
           # 2. Build portable .tar.gz archive
-          TAR_DIR="tar_stage/CorgiStudy-Linux-x86_64"
+          TAR_DIR="tar_stage/Loafy-Linux-x86_64"
           mkdir -p "$TAR_DIR"
           cp target/release/corgi-app "$TAR_DIR/corgistudy"
           chmod 0755 "$TAR_DIR/corgistudy"
-          cp "$DEB_DIR/usr/share/applications/corgistudy.desktop" "$TAR_DIR/corgistudy.desktop"
+          cp "$DEB_DIR/usr/share/applications/corgistudy.desktop" "$TAR_DIR/loafy.desktop"
+          cp assets/icons/loafy.png "$TAR_DIR/loafy.png"
           cp README.md "$TAR_DIR/README.md"
-          tar -C tar_stage -czf "dist/CorgiStudy-Linux-x86_64.tar.gz" CorgiStudy-Linux-x86_64
+          tar -C tar_stage -czf "dist/Loafy-Linux-x86_64.tar.gz" Loafy-Linux-x86_64
 
           (cd dist && sha256sum "${DEB_FILE}" > "${DEB_FILE}.sha256")
-          (cd dist && sha256sum CorgiStudy-Linux-x86_64.tar.gz > CorgiStudy-Linux-x86_64.tar.gz.sha256)
+          (cd dist && sha256sum Loafy-Linux-x86_64.tar.gz > Loafy-Linux-x86_64.tar.gz.sha256)
           ls -lh dist/
 
       - name: Upload Linux release artifacts
@@ -387,10 +406,10 @@ jobs:
         with:
           name: release-linux-x86_64
           path: |
-            dist/CorgiStudy_*_amd64.deb
-            dist/CorgiStudy_*_amd64.deb.sha256
-            dist/CorgiStudy-Linux-x86_64.tar.gz
-            dist/CorgiStudy-Linux-x86_64.tar.gz.sha256
+            dist/Loafy_*_amd64.deb
+            dist/Loafy_*_amd64.deb.sha256
+            dist/Loafy-Linux-x86_64.tar.gz
+            dist/Loafy-Linux-x86_64.tar.gz.sha256
           if-no-files-found: error
 
   build-windows:
@@ -408,29 +427,41 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary (corgi-app.exe)
+      - name: Locate Windows SDK resource compiler
+        shell: pwsh
+        run: |
+          $sdkRoot = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+          $rc = Get-ChildItem (Join-Path $sdkRoot 'bin') -Directory |
+            Where-Object { $_.Name -match '^10\.\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\rc.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+          if (!$rc) { throw 'Windows SDK resource compiler (rc.exe) is missing' }
+          "RC=$rc" >> $env:GITHUB_ENV
+
+      - name: Build release binary (Loafy.exe)
         run: cargo build --release -p corgi-app
 
       - name: Package Windows Setup.exe installer (Inno Setup) & .zip
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if ($env:GITHUB_REF_NAME -like "v*") {
-            $Version = $env:GITHUB_REF_NAME.Substring(1)
-          } else {
-            $Version = "0.1.0"
-          }
+          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed' }
+          $Version = ($metadata.packages | Where-Object name -eq 'corgi-app').version
+          if (!$Version) { throw 'Loafy version is missing' }
 
           if (Test-Path dist) { Remove-Item -Recurse -Force dist }
           if (Test-Path stage_win) { Remove-Item -Recurse -Force stage_win }
           New-Item -ItemType Directory -Path dist | Out-Null
           New-Item -ItemType Directory -Path stage_win | Out-Null
 
-          Copy-Item "target\release\corgi-app.exe" "stage_win\CorgiStudy.exe"
+          Copy-Item "target\release\corgi-app.exe" "stage_win\Loafy.exe"
           Copy-Item "README.md" "stage_win\README.md"
 
           # 1. Create portable .zip archive
-          Compress-Archive -Path "stage_win\*" -DestinationPath "dist\CorgiStudy-Windows-x86_64.zip" -Force
+          Compress-Archive -Path "stage_win\*" -DestinationPath "dist\Loafy-Windows-x86_64.zip" -Force
 
           # 2. Locate Inno Setup (preinstalled on windows-latest; fallback to Chocolatey if needed)
           $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
@@ -440,47 +471,51 @@ jobs:
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           } else {
             choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
 
           $issContent = @"
           [Setup]
           AppId={{8F6D4A21-7C3E-4B9A-9D12-5E8A3C1F4B20}
-          AppName=CorgiStudy
+          AppName=Loafy
           AppVersion=$Version
-          AppPublisher=CorgiStudy
-          DefaultDirName={autopf}\CorgiStudy
-          DefaultGroupName=CorgiStudy
+          AppPublisher=Loafy
+          SetupIconFile=assets\icons\loafy.ico
+          UninstallDisplayIcon={app}\Loafy.exe
+          DefaultDirName={autopf}\Loafy
+          DefaultGroupName=Loafy
           DisableProgramGroupPage=yes
           PrivilegesRequired=lowest
           OutputDir=dist
-          OutputBaseFilename=CorgiStudy-Windows-x86_64-Setup
+          OutputBaseFilename=Loafy-Windows-x86_64-Setup
           Compression=lzma
           SolidCompression=yes
           WizardStyle=modern
-          ArchitecturesAllowed=x64
-          ArchitecturesInstallIn64BitMode=x64
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
 
           [Files]
-          Source: "stage_win\CorgiStudy.exe"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "stage_win\Loafy.exe"; DestDir: "{app}"; Flags: ignoreversion
           Source: "stage_win\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
           [Icons]
-          Name: "{autoprograms}\CorgiStudy"; Filename: "{app}\CorgiStudy.exe"
-          Name: "{autodesktop}\CorgiStudy"; Filename: "{app}\CorgiStudy.exe"; Tasks: desktopicon
+          Name: "{autoprograms}\Loafy"; Filename: "{app}\Loafy.exe"
+          Name: "{autodesktop}\Loafy"; Filename: "{app}\Loafy.exe"; Tasks: desktopicon
 
           [Tasks]
           Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 
           [Run]
-          Filename: "{app}\CorgiStudy.exe"; Description: "Launch CorgiStudy"; Flags: nowait postinstall skipifsilent
+          Filename: "{app}\Loafy.exe"; Description: "Launch Loafy"; Flags: nowait postinstall skipifsilent
           "@
 
-          Set-Content -Path "corgistudy.iss" -Value $issContent -Encoding UTF8
-          & $iscc "corgistudy.iss"
-          Remove-Item -Force "corgistudy.iss"
+          Set-Content -Path "loafy.iss" -Value $issContent -Encoding UTF8
+          & $iscc "loafy.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          Remove-Item -Force "loafy.iss"
 
-          foreach ($file in @("CorgiStudy-Windows-x86_64-Setup.exe", "CorgiStudy-Windows-x86_64.zip")) {
+          foreach ($file in @("Loafy-Windows-x86_64-Setup.exe", "Loafy-Windows-x86_64.zip")) {
             $hash = (Get-FileHash -Path "dist\$file" -Algorithm SHA256).Hash.ToLower()
             Set-Content -Path "dist\$file.sha256" -Value "$hash  $file" -NoNewline -Encoding ASCII
           }
@@ -491,10 +526,10 @@ jobs:
         with:
           name: release-windows-x86_64
           path: |
-            dist/CorgiStudy-Windows-x86_64-Setup.exe
-            dist/CorgiStudy-Windows-x86_64-Setup.exe.sha256
-            dist/CorgiStudy-Windows-x86_64.zip
-            dist/CorgiStudy-Windows-x86_64.zip.sha256
+            dist/Loafy-Windows-x86_64-Setup.exe
+            dist/Loafy-Windows-x86_64-Setup.exe.sha256
+            dist/Loafy-Windows-x86_64.zip
+            dist/Loafy-Windows-x86_64.zip.sha256
           if-no-files-found: error
 
   publish-release:
@@ -519,4 +554,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release_assets/*
+          name: Loafy ${{ github.ref_name }}
+          fail_on_unmatched_files: true
           generate_release_notes: true
