@@ -19,3 +19,4 @@ rfd = { version = "0.14.1", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.29", default-features = false, features = ["glow", "x11", "wayland"] }
+rfd = { version = "0.14.1", default-features = false, features = ["gtk3"] }
