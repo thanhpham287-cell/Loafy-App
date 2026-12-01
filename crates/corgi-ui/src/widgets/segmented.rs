@@ -141,7 +141,7 @@ impl<'a, T: Copy + PartialEq> SegmentedControl<'a, T> {
         let mut x = track_rect.min.x + track_pad;
         let seg_y = track_rect.min.y + track_pad;
 
-        for (opt, meas) in self.options.iter().zip(measured.into_iter()) {
+        for (opt, meas) in self.options.iter().zip(measured) {
             let seg_rect = Rect::from_min_size(pos2(x, seg_y), vec2(meas.width, max_seg_h));
             let id = ui.make_persistent_id(("seg_opt", opt.label, x as i32));
             let resp = ui.interact(seg_rect, id, Sense::click());
