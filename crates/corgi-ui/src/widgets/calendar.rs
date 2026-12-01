@@ -4,7 +4,7 @@ use chrono::{Datelike, Days, Months, NaiveDate, Weekday};
 use egui::{Align2, Color32, FontId, Frame, Margin, Pos2, Response, RichText, Rounding, Sense, Stroke, Ui, Vec2, Widget};
 
 use crate::icons;
-use crate::metrics::UiMetrics;
+use crate::metrics::{font_icon, UiMetrics};
 use crate::palette::{with_alpha, Palette};
 
 /// Compact date pill/badge showing weekday + day number + month.
@@ -281,7 +281,7 @@ impl<'a> MiniCalendar<'a> {
                         .add(
                             egui::Button::new(
                                 RichText::new(icons::ARROW_LEFT)
-                                    .size(m.font_sm)
+                                    .font(font_icon(m.font_md))
                                     .color(p.text_muted),
                             )
                             .frame(false),
@@ -310,7 +310,7 @@ impl<'a> MiniCalendar<'a> {
                         .add(
                             egui::Button::new(
                                 RichText::new(icons::ARROW_RIGHT)
-                                    .size(m.font_sm)
+                                    .font(font_icon(m.font_md))
                                     .color(p.text_muted),
                             )
                             .frame(false),

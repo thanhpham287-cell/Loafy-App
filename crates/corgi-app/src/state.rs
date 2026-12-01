@@ -1,14 +1,18 @@
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use corgi_audio::{AmbientChannel, AudioEngine, DEFAULT_MAX_CACHE_BYTES};
+use chrono::{Local, NaiveDate};
 use corgi_core::{
-    default_workspace_root, new_id, now_ms, partition_task_indices, EisenhowerIndexBuckets,
-    EisenhowerQuadrant, PomodoroSession, PomodoroSessionKind, TaskFilter, ThemeMode as CoreThemeMode,
-    Workspace,
+    new_id, now_ms, partition_task_indices, resolve_initial_workspace_root,
+    ColorScheme as CoreColorScheme, EisenhowerIndexBuckets, EisenhowerQuadrant, PomodoroSession,
+    PomodoroSessionKind, RecentOpenedFile, Task, TaskAttachment, TaskFilter,
+    ThemeMode as CoreThemeMode, Workspace,
 };
-use corgi_ui::{icons, ThemeMode as UiThemeMode, ToastManager};
+use corgi_ui::{
+    icons, ColorScheme as UiColorScheme, ThemeMode as UiThemeMode, ToastManager,
+};
 
-use crate::views::study_state::StudyViewsState;
+use crate::views::study_state::{PendingFilePicker, StudyViewsState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -18,37 +22,22 @@ pub enum AppTab {
     DailyNotes,
     Subjects,
     Files,
-    Timetable,
-    Flashcards,
-    Grades,
+    ExamPrep,
+    SchoolPortal,
     Settings,
 }
 
 impl AppTab {
-    pub const ALL: [AppTab; 10] = [
-        AppTab::Dashboard,
-        AppTab::Eisenhower,
-        AppTab::Pomodoro,
-        AppTab::DailyNotes,
-        AppTab::Subjects,
-        AppTab::Files,
-        AppTab::Timetable,
-        AppTab::Flashcards,
-        AppTab::Grades,
-        AppTab::Settings,
-    ];
-
     pub const fn label(self) -> &'static str {
         match self {
             AppTab::Dashboard => "Tổng quan",
-            AppTab::Eisenhower => "Ma trận Eisenhower",
-            AppTab::Pomodoro => "Pomodoro",
+            AppTab::Eisenhower => "Việc ưu tiên",
+            AppTab::Pomodoro => "Tập trung",
             AppTab::DailyNotes => "Ghi chú",
             AppTab::Subjects => "Môn học",
             AppTab::Files => "Tài liệu",
-            AppTab::Timetable => "Thời khóa biểu",
-            AppTab::Flashcards => "Flashcards",
-            AppTab::Grades => "Điểm số & GPA",
+            AppTab::ExamPrep => "Ôn thi",
+            AppTab::SchoolPortal => "Trang trường",
             AppTab::Settings => "Cài đặt",
         }
     }
@@ -58,16 +47,18 @@ impl AppTab {
             AppTab::Dashboard => icons::HOME,
             AppTab::Eisenhower => icons::CHECK_CIRCLE,
             AppTab::Pomodoro => icons::PLAY,
-            AppTab::DailyNotes => icons::FILE_TEXT,
+            AppTab::DailyNotes => icons::EDIT,
             AppTab::Subjects => icons::FOLDER_OPEN,
             AppTab::Files => icons::FILE,
-            AppTab::Timetable => icons::MENU,
-            AppTab::Flashcards => icons::COPY,
-            AppTab::Grades => icons::INFO,
+            AppTab::ExamPrep => icons::FILE_TEXT,
+            AppTab::SchoolPortal => icons::EXTERNAL_LINK,
             AppTab::Settings => icons::SETTINGS,
         }
     }
 }
+
+/// Maximum custom focus timer duration in minutes (`BA08`).
+pub const MAX_CUSTOM_FOCUS_MINUTES: u32 = 180;
 
 #[derive(Debug, Clone)]
 pub struct PomodoroState {
@@ -81,12 +72,14 @@ pub struct PomodoroState {
     pub completed_work_cycles: u32,
     pub completion_modal_open: bool,
     pub completed_task_id: Option<String>,
-    pub fade_until: Option<Instant>,
+    pub duration_input: String,
+    pub duration_error: Option<String>,
 }
 
 impl PomodoroState {
     pub fn from_settings(settings: &corgi_core::Settings) -> Self {
-        let work_secs = settings.pomodoro_work_minutes.max(1) * 60;
+        let work_mins = settings.pomodoro_work_minutes.clamp(1, MAX_CUSTOM_FOCUS_MINUTES);
+        let work_secs = work_mins * 60;
         Self {
             mode: PomodoroSessionKind::Work,
             total_secs: work_secs,
@@ -98,7 +91,47 @@ impl PomodoroState {
             completed_work_cycles: 0,
             completion_modal_open: false,
             completed_task_id: None,
-            fade_until: None,
+            duration_input: work_mins.to_string(),
+            duration_error: None,
+        }
+    }
+
+    /// Parses user-entered focus minutes (`1..=180`), returning clear Vietnamese guidance on error (`BA08`).
+    pub fn parse_custom_focus_minutes(input: &str) -> Result<u32, String> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err("Hãy nhập số phút nguyên dương (1–180).".to_string());
+        }
+        if trimmed.starts_with('-') {
+            return Err("Số phút phải là số nguyên dương lớn hơn 0.".to_string());
+        }
+        if trimmed.contains('.') || trimmed.contains(',') {
+            return Err("Chỉ nhập số nguyên dương (không dùng số thập phân).".to_string());
+        }
+        let Ok(val) = trimmed.parse::<u32>() else {
+            return Err("Chỉ nhập chữ số nguyên dương (1–180 phút).".to_string());
+        };
+        if val == 0 {
+            return Err("Thời lượng phải từ 1 phút trở lên.".to_string());
+        }
+        if val > MAX_CUSTOM_FOCUS_MINUTES {
+            return Err(format!(
+                "Thời lượng tối đa là {MAX_CUSTOM_FOCUS_MINUTES} phút."
+            ));
+        }
+        Ok(val)
+    }
+
+    /// Updates the current timer mode immediately when idle (`BA08`, `QA-11`).
+    pub fn apply_current_mode_minutes(&mut self, minutes: u32) {
+        let mins = minutes.clamp(1, MAX_CUSTOM_FOCUS_MINUTES);
+        self.duration_input = mins.to_string();
+        self.duration_error = None;
+        if !self.running {
+            let secs = mins * 60;
+            self.total_secs = secs;
+            self.remaining_secs = secs;
+            self.started_at_ms = None;
         }
     }
 
@@ -119,6 +152,9 @@ impl PomodoroState {
         self.running = false;
         self.last_tick = None;
         self.started_at_ms = None;
+        let mins = (secs / 60).clamp(1, MAX_CUSTOM_FOCUS_MINUTES);
+        self.duration_input = mins.to_string();
+        self.duration_error = None;
     }
 
     pub fn progress(&self) -> f32 {
@@ -161,8 +197,23 @@ pub struct EisenhowerViewState {
     pub edit_title: String,
     pub edit_description: String,
     pub edit_deadline_str: String,
+    pub edit_deadline_error: Option<String>,
+    pub edit_date_picker_open: bool,
+    pub edit_date_picker_month: NaiveDate,
     pub edit_est_pomodoros: u32,
     pub edit_subject_id: Option<String>,
+    pub edit_lms_url: String,
+    pub edit_lms_url_error: Option<String>,
+    pub edit_links: Vec<String>,
+    pub edit_attach_error: Option<String>,
+    pub edit_attach_info: Option<String>,
+    pub edit_attachments: Vec<TaskAttachment>,
+    pub edit_staged_files: Vec<PathBuf>,
+    pub edit_removed_paths: Vec<String>,
+    pub edit_drop_zone_rect: Option<egui::Rect>,
+    pub file_picker: Option<PendingFilePicker>,
+    pub task_card_rects: Vec<(String, egui::Rect)>,
+    pub last_deleted_task: Option<Task>,
     pub urgency_banner_dismissed_rev: u64,
 }
 
@@ -184,14 +235,29 @@ impl Default for EisenhowerViewState {
             edit_title: String::new(),
             edit_description: String::new(),
             edit_deadline_str: String::new(),
+            edit_deadline_error: None,
+            edit_date_picker_open: false,
+            edit_date_picker_month: Local::now().date_naive(),
             edit_est_pomodoros: 1,
             edit_subject_id: None,
+            edit_lms_url: String::new(),
+            edit_lms_url_error: None,
+            edit_links: Vec::new(),
+            edit_attach_error: None,
+            edit_attach_info: None,
+            edit_attachments: Vec::new(),
+            edit_staged_files: Vec::new(),
+            edit_removed_paths: Vec::new(),
+            edit_drop_zone_rect: None,
+            file_picker: None,
+            task_card_rects: Vec::new(),
+            last_deleted_task: None,
             urgency_banner_dismissed_rev: 0,
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct QuickAddState {
     pub open: bool,
     pub title: String,
@@ -199,8 +265,15 @@ pub struct QuickAddState {
     pub quadrant: EisenhowerQuadrant,
     pub subject_id: Option<String>,
     pub deadline_str: String,
+    pub deadline_error: Option<String>,
+    pub date_picker_open: bool,
+    pub date_picker_month: NaiveDate,
     pub est_pomodoros: u32,
+    pub show_details: bool,
     pub focus_requested: bool,
+    pub attachments: Vec<PathBuf>,
+    pub drop_zone_rect: Option<egui::Rect>,
+    pub file_picker: Option<PendingFilePicker>,
 }
 
 impl Default for QuickAddState {
@@ -212,15 +285,21 @@ impl Default for QuickAddState {
             quadrant: EisenhowerQuadrant::Q1,
             subject_id: None,
             deadline_str: String::new(),
+            deadline_error: None,
+            date_picker_open: false,
+            date_picker_month: Local::now().date_naive(),
             est_pomodoros: 1,
+            show_details: false,
             focus_requested: false,
+            attachments: Vec::new(),
+            drop_zone_rect: None,
+            file_picker: None,
         }
     }
 }
 
 pub struct AppState {
     pub workspace: Workspace,
-    pub audio: AudioEngine,
     pub toasts: ToastManager,
     pub active_tab: AppTab,
     pub zen_mode: bool,
@@ -229,52 +308,27 @@ pub struct AppState {
 
     pub pomodoro: PomodoroState,
     pub eisenhower: EisenhowerViewState,
+    pub viewing_task_id: Option<String>,
     pub quick_add: QuickAddState,
-    pub sticky_draft_title: String,
-    pub sticky_draft_content: String,
-    pub sticky_draft_color: String,
     pub editing_sticky_id: Option<String>,
-    pub ambient_popover_open: bool,
+    pub close_confirm_open: bool,
+    pub close_confirm_error: Option<String>,
+    pub allow_close_with_unsaved: bool,
     pub theme_refresh_requested: bool,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        let root = default_workspace_root();
+        let root = resolve_initial_workspace_root();
         let workspace = Workspace::load(&root).unwrap_or_else(|_| {
             Workspace::load(std::env::temp_dir().join("CorgiStudy"))
                 .expect("fallback workspace initialization")
         });
 
-        let audio = AudioEngine::new(workspace.audio_cache_dir(), DEFAULT_MAX_CACHE_BYTES);
-        audio.set_lofi_volume(workspace.settings.audio_presets.lofi_volume);
-        if let Some(ref folder) = workspace.settings.audio_presets.lofi_folder {
-            let path = std::path::Path::new(folder);
-            if path.is_dir() {
-                let _ = audio.scan_local_folder(path);
-            }
-        }
-        for (key, ch) in [
-            ("rain", AmbientChannel::Rain),
-            ("cafe", AmbientChannel::Cafe),
-            ("fireplace", AmbientChannel::Fireplace),
-            ("forest", AmbientChannel::Forest),
-        ] {
-            if let Some(preset) = workspace.settings.audio_presets.ambient.get(key) {
-                if let Some(ref custom) = preset.custom_file {
-                    let _ = audio.set_ambient_file(ch, std::path::PathBuf::from(custom));
-                }
-                if preset.enabled {
-                    let _ = audio.set_ambient(ch, true, preset.volume);
-                }
-            }
-        }
-
         let pomodoro = PomodoroState::from_settings(&workspace.settings);
 
         Self {
             workspace,
-            audio,
             toasts: ToastManager::new(),
             active_tab: AppTab::Dashboard,
             zen_mode: false,
@@ -282,13 +336,54 @@ impl AppState {
             study: StudyViewsState::default(),
             pomodoro,
             eisenhower: EisenhowerViewState::default(),
+            viewing_task_id: None,
             quick_add: QuickAddState::default(),
-            sticky_draft_title: String::new(),
-            sticky_draft_content: String::new(),
-            sticky_draft_color: "#FEF08A".to_string(),
             editing_sticky_id: None,
-            ambient_popover_open: false,
+            close_confirm_open: false,
+            close_confirm_error: None,
+            allow_close_with_unsaved: false,
             theme_refresh_requested: true,
+        }
+    }
+
+    /// Attempts to persist the currently open note if it has unsaved edits.
+    /// Returns `true` if clean or saved successfully, `false` if saving failed
+    /// (preserving `editor_buffer` and `dirty = true`).
+    pub fn flush_dirty_note(&mut self) -> bool {
+        if !self.study.notes.dirty {
+            return true;
+        }
+        let Some(note_id) = self.study.notes.open_note_id.clone() else {
+            self.study.notes.dirty = false;
+            self.study.notes.last_edit_at = None;
+            return true;
+        };
+        let content = self.study.notes.editor_buffer.clone();
+        match self.workspace.save_note_content(&note_id, &content) {
+            Ok(()) => {
+                self.study.notes.dirty = false;
+                self.study.notes.last_edit_at = None;
+                self.study.notes.last_save_error = None;
+                true
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.study.notes.last_save_error = Some(msg.clone());
+                self.toasts.error("Không lưu được ghi chú", Some(msg));
+                false
+            }
+        }
+    }
+
+    /// Debounced auto-save (~1.5s after last keystroke) so edits are not lost on abrupt close.
+    pub fn maybe_autosave_note(&mut self) {
+        if !self.study.notes.dirty || self.study.notes.last_save_error.is_some() {
+            return;
+        }
+        if let Some(last) = self.study.notes.last_edit_at {
+            if last.elapsed() >= Duration::from_millis(1500) {
+                let _ = self.flush_dirty_note();
+            }
         }
     }
 
@@ -320,12 +415,55 @@ impl AppState {
         self.theme_refresh_requested = true;
     }
 
-    /// Applies the workspace's theme mode and font size to `egui::Context`.
+    /// Applies the workspace's theme mode, color scheme, and font size to `egui::Context`.
     pub fn sync_theme(&mut self, ctx: &egui::Context) {
         let ui_mode = core_to_ui_theme(self.workspace.settings.theme);
+        let ui_scheme = core_to_ui_scheme(self.workspace.settings.color_scheme);
         let font_scale = (self.workspace.settings.font_size / 14.0).clamp(0.75, 1.60);
-        corgi_ui::apply_theme(ctx, ui_mode, font_scale);
+        corgi_ui::apply_theme_with_scheme(ctx, ui_mode, ui_scheme, font_scale);
         self.theme_refresh_requested = false;
+    }
+
+    /// Resets cached derived state, active modal/selection IDs, and idle timer settings
+    /// after replacing `self.workspace` (e.g. workspace switch or backup restore).
+    pub fn reset_transient_state_after_workspace_reload(&mut self) {
+        self.selected_subject_id = None;
+
+        self.eisenhower.cached_revision = 0;
+        self.eisenhower.buckets = EisenhowerIndexBuckets::default();
+        self.eisenhower.selected_task_id = None;
+        self.eisenhower.dragged_task_id = None;
+        self.eisenhower.filter_subject_id = None;
+        self.eisenhower.editing_task_id = None;
+        self.eisenhower.last_deleted_task = None;
+        self.eisenhower.task_card_rects.clear();
+        self.eisenhower.edit_attachments.clear();
+        self.eisenhower.edit_staged_files.clear();
+        self.eisenhower.edit_removed_paths.clear();
+        self.eisenhower.edit_drop_zone_rect = None;
+        self.eisenhower.file_picker = None;
+        self.eisenhower.urgency_banner_dismissed_rev = 0;
+
+        self.study.notes.cached_notes_rev = 0;
+        self.study.notes.marked_dates.clear();
+        self.study.notes.unload_buffer();
+
+        self.study.subjects.editing_id = None;
+        self.study.subjects.delete_confirm_id = None;
+        self.study.files.editing_note_file_id = None;
+        self.study.files.file_picker = None;
+        self.study.exam_prep.editing_note_file_id = None;
+        self.study.exam_prep.file_picker = None;
+        self.study.school.editing_id = None;
+        self.editing_sticky_id = None;
+
+        self.pomodoro.linked_task_id = None;
+        self.pomodoro.completed_task_id = None;
+        self.pomodoro.completion_modal_open = false;
+        if !self.pomodoro.running {
+            self.pomodoro
+                .set_mode(&self.workspace.settings, self.pomodoro.mode);
+        }
     }
 
     /// Ensures Eisenhower index buckets are up to date with `workspace.revisions.tasks`
@@ -384,6 +522,7 @@ impl AppState {
     }
 
     /// Skips the current Pomodoro phase cleanly without recording a completed work session.
+    #[allow(dead_code)]
     pub fn skip_pomodoro(&mut self) {
         let next_mode = match self.pomodoro.mode {
             PomodoroSessionKind::Work => PomodoroSessionKind::ShortBreak,
@@ -396,12 +535,6 @@ impl AppState {
 
     /// Advances the Pomodoro timer using wall-clock `Instant` delta.
     pub fn tick_pomodoro(&mut self) {
-        if let Some(until) = self.pomodoro.fade_until {
-            if Instant::now() >= until {
-                self.pomodoro.fade_until = None;
-            }
-        }
-
         if !self.pomodoro.running {
             return;
         }
@@ -482,7 +615,7 @@ impl AppState {
                     .settings
                     .pomodoro_cycles_before_long_break
                     .max(1);
-                #[allow(clippy::manual_is_multiple_of)]
+                #[allow(unknown_lints, clippy::manual_is_multiple_of)]
                 let next_mode = if self.pomodoro.completed_work_cycles % cycles_target == 0 {
                     PomodoroSessionKind::LongBreak
                 } else {
@@ -490,27 +623,17 @@ impl AppState {
                 };
                 self.pomodoro.set_mode(&self.workspace.settings, next_mode);
             }
-
-            if self.workspace.settings.audio_presets.fade_out_on_pomodoro_end {
-                let fade = Duration::from_secs(3);
-                self.audio.fade_out_lofi(fade);
-                self.pomodoro.fade_until = Some(Instant::now() + fade + Duration::from_millis(200));
-            }
         } else {
-            self.toasts.info("Hết giờ nghỉ! Sẵn sàng cho phiên tập trung tiếp theo.");
+            self.toasts.info("Hết giờ nghỉ, quay lại học thôi.");
             self.pomodoro
                 .set_mode(&self.workspace.settings, PomodoroSessionKind::Work);
         }
     }
 
     /// Returns true ONLY when background 1Hz ticking is genuinely needed
-    /// (Pomodoro running, audio fade/playback/fetch active) so idle CPU stays at ~0%.
+    /// (Pomodoro running) so idle CPU stays at ~0%.
     pub fn needs_1hz_repaint(&self) -> bool {
-        if self.pomodoro.running || self.pomodoro.fade_until.is_some() {
-            return true;
-        }
-        let audio_state = self.audio.state();
-        audio_state.lofi_playing || audio_state.is_fetching_remote
+        self.pomodoro.running
     }
 
     /// Cycles theme mode: Light -> Dark -> Auto -> Light, saves settings, and triggers refresh.
@@ -526,34 +649,85 @@ impl AppState {
         let label = match self.workspace.settings.theme {
             CoreThemeMode::Light => "Sáng (Warm Paper & Matcha)",
             CoreThemeMode::Dark => "Tối (Midnight Café)",
-            CoreThemeMode::Auto => "Tự động (18h–6h)",
+            CoreThemeMode::Auto => "Giao diện tự đổi (18h–6h)",
         };
-        self.toasts.info(format!("Giao diện: {label}"));
+        self.toasts
+            .replace_info_prefix("Giao diện:", format!("Giao diện: {label}"));
     }
 
-    /// Helper to parse optional `YYYY-MM-DD` deadline string into end-of-day UTC ms.
-    pub fn parse_deadline_input(input: &str) -> Option<i64> {
+    /// Records a file opened or revealed in Finder for the Dashboard "Học tiếp" card (keeps latest 5).
+    pub fn record_recent_file(&mut self, stored_path: &str) {
+        let trimmed = stored_path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let matched = self
+            .workspace
+            .files
+            .iter()
+            .find(|f| f.relative_path == trimmed);
+        let name = matched
+            .map(|f| f.name.clone())
+            .or_else(|| {
+                std::path::Path::new(trimmed)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| trimmed.to_string());
+        let subject_id = matched.and_then(|f| f.subject_id.clone());
+
+        self.workspace
+            .settings
+            .recent_files
+            .retain(|r| r.path != trimmed);
+        self.workspace.settings.recent_files.insert(
+            0,
+            RecentOpenedFile {
+                name,
+                path: trimmed.to_string(),
+                subject_id,
+                opened_at: now_ms(),
+            },
+        );
+        self.workspace.settings.recent_files.truncate(5);
+        self.workspace.revisions.settings = self.workspace.revisions.settings.wrapping_add(1);
+        let _ = self.workspace.save_settings();
+    }
+
+    /// Parses an optional deadline string (`DD/MM/YYYY` or `YYYY-MM-DD`) into local
+    /// end-of-day (`23:59:59`) UTC milliseconds.
+    ///
+    /// Distinguishes an empty field (`Ok(None)`) from invalid input (`Err(...)`).
+    pub fn parse_deadline_input(input: &str) -> Result<Option<i64>, String> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let date = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok()?;
-        let dt = date.and_hms_opt(23, 59, 0)?;
-        let local = *chrono::Local::now().offset();
+        let date = NaiveDate::parse_from_str(trimmed, "%d/%m/%Y")
+            .or_else(|_| NaiveDate::parse_from_str(trimmed, "%Y-%m-%d"))
+            .map_err(|_| {
+                "Ngày không hợp lệ. Hãy chọn ngày hoặc nhập 30/11/2026.".to_string()
+            })?;
+        let dt = date
+            .and_hms_opt(23, 59, 59)
+            .ok_or_else(|| "Ngày không hợp lệ. Hãy chọn ngày hoặc nhập 30/11/2026.".to_string())?;
         use chrono::TimeZone;
-        local
+        let local_dt = Local
             .from_local_datetime(&dt)
-            .single()
-            .map(|d| d.timestamp_millis())
+            .earliest()
+            .or_else(|| Local.from_local_datetime(&dt).latest())
+            .ok_or_else(|| "Ngày không hợp lệ. Hãy chọn ngày hoặc nhập 30/11/2026.".to_string())?;
+        Ok(Some(local_dt.timestamp_millis()))
     }
 
-    /// Helper to format a UTC ms deadline into `YYYY-MM-DD` for editing.
+    /// Formats a UTC ms deadline into `DD/MM/YYYY` for display & editing.
     pub fn format_deadline_input(deadline_ms: Option<i64>) -> String {
         let Some(ms) = deadline_ms else {
             return String::new();
         };
         chrono::DateTime::from_timestamp_millis(ms)
-            .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+            .map(|dt| dt.with_timezone(&Local).format("%d/%m/%Y").to_string())
             .unwrap_or_default()
     }
 }
@@ -563,5 +737,175 @@ pub fn core_to_ui_theme(mode: CoreThemeMode) -> UiThemeMode {
         CoreThemeMode::Light => UiThemeMode::Light,
         CoreThemeMode::Dark => UiThemeMode::Dark,
         CoreThemeMode::Auto => UiThemeMode::Auto,
+    }
+}
+
+pub fn core_to_ui_scheme(scheme: CoreColorScheme) -> UiColorScheme {
+    match scheme {
+        CoreColorScheme::Matcha => UiColorScheme::Matcha,
+        CoreColorScheme::Ocean => UiColorScheme::Ocean,
+        CoreColorScheme::WarmCream => UiColorScheme::WarmCream,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Datelike;
+
+    #[test]
+    fn qa04_parse_deadline_distinguishes_empty_and_invalid_dates() {
+        assert_eq!(AppState::parse_deadline_input(""), Ok(None));
+        assert_eq!(AppState::parse_deadline_input("   "), Ok(None));
+
+        // Invalid calendar dates must return Err, never Ok(None)
+        assert!(AppState::parse_deadline_input("2026-02-30").is_err());
+        assert!(AppState::parse_deadline_input("30/02/2026").is_err());
+        assert!(AppState::parse_deadline_input("2025-02-29").is_err());
+        assert!(AppState::parse_deadline_input("abc").is_err());
+
+        // Leap year & both DD/MM/YYYY and YYYY-MM-DD formats
+        let leap_ms = AppState::parse_deadline_input("29/02/2024")
+            .unwrap()
+            .expect("valid leap date");
+        let leap_local = chrono::DateTime::from_timestamp_millis(leap_ms)
+            .unwrap()
+            .with_timezone(&Local);
+        assert_eq!(leap_local.year(), 2024);
+        assert_eq!(leap_local.month(), 2);
+        assert_eq!(leap_local.day(), 29);
+
+        let iso_ms = AppState::parse_deadline_input("2026-11-30")
+            .unwrap()
+            .expect("valid iso date");
+        let vi_ms = AppState::parse_deadline_input("30/11/2026")
+            .unwrap()
+            .expect("valid vi date");
+        assert_eq!(iso_ms, vi_ms);
+        assert_eq!(AppState::format_deadline_input(Some(vi_ms)), "30/11/2026");
+    }
+
+    #[test]
+    fn pomodoro_finish_increments_linked_task_by_one() {
+        let tmp = std::env::temp_dir().join(format!(
+            "corgi_app_pomo_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut ws = Workspace::load(&tmp).unwrap();
+        let task = Task::new("Ôn tập thuật toán", EisenhowerQuadrant::Q1);
+        let task_id = task.id.clone();
+        ws.tasks.push(task);
+        ws.save_tasks().unwrap();
+
+        let pomodoro = PomodoroState::from_settings(&ws.settings);
+        let mut state = AppState {
+            workspace: ws,
+            toasts: ToastManager::new(),
+            active_tab: AppTab::Pomodoro,
+            zen_mode: false,
+            selected_subject_id: None,
+            study: StudyViewsState::default(),
+            pomodoro,
+            eisenhower: EisenhowerViewState::default(),
+            viewing_task_id: None,
+            quick_add: QuickAddState::default(),
+            editing_sticky_id: None,
+            close_confirm_open: false,
+            close_confirm_error: None,
+            allow_close_with_unsaved: false,
+            theme_refresh_requested: false,
+        };
+
+        state.start_pomodoro_for_task(task_id.clone());
+        state.pomodoro.total_secs = 60;
+        state.pomodoro.remaining_secs = 0;
+        state.on_pomodoro_finished();
+
+        let updated = state
+            .workspace
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .expect("linked task exists");
+        assert_eq!(updated.pomodoros_spent, 1);
+        assert_eq!(state.workspace.pomodoro.total_sessions, 1);
+        assert!(state.pomodoro.completion_modal_open);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ba08_parse_custom_focus_minutes_validation() {
+        assert_eq!(PomodoroState::parse_custom_focus_minutes("25"), Ok(25));
+        assert_eq!(PomodoroState::parse_custom_focus_minutes("40"), Ok(40));
+        assert_eq!(PomodoroState::parse_custom_focus_minutes(" 60 "), Ok(60));
+        assert_eq!(PomodoroState::parse_custom_focus_minutes("180"), Ok(180));
+
+        assert!(PomodoroState::parse_custom_focus_minutes("").is_err());
+        assert!(PomodoroState::parse_custom_focus_minutes("   ").is_err());
+        assert!(PomodoroState::parse_custom_focus_minutes("0").is_err());
+        assert!(PomodoroState::parse_custom_focus_minutes("-10").is_err());
+        assert!(PomodoroState::parse_custom_focus_minutes("25.5").is_err());
+        assert!(PomodoroState::parse_custom_focus_minutes("25,5").is_err());
+        assert!(PomodoroState::parse_custom_focus_minutes("abc").is_err());
+        assert!(PomodoroState::parse_custom_focus_minutes("181").is_err());
+    }
+
+    #[test]
+    fn workspace_reload_resets_eisenhower_cache_and_prevents_oob_panic() {
+        let base = std::env::temp_dir().join(format!(
+            "corgi_app_reload_cache_test_{}",
+            std::process::id()
+        ));
+        let ws1_root = base.join("ws1");
+        let ws2_root = base.join("ws2");
+        let _ = std::fs::remove_dir_all(&base);
+
+        let mut ws1 = Workspace::load(&ws1_root).unwrap();
+        ws1.tasks.push(Task::new("Task 1", EisenhowerQuadrant::Q1));
+        ws1.tasks.push(Task::new("Task 2", EisenhowerQuadrant::Q2));
+        ws1.tasks.push(Task::new("Task 3", EisenhowerQuadrant::Q3));
+        ws1.save_tasks().unwrap();
+
+        let ws2 = Workspace::load(&ws2_root).unwrap();
+        assert_eq!(ws1.revisions.tasks, 1);
+        assert_eq!(ws2.revisions.tasks, 1);
+        assert!(ws2.tasks.is_empty());
+
+        let pomodoro = PomodoroState::from_settings(&ws1.settings);
+        let mut state = AppState {
+            workspace: ws1,
+            toasts: ToastManager::new(),
+            active_tab: AppTab::Eisenhower,
+            zen_mode: false,
+            selected_subject_id: None,
+            study: StudyViewsState::default(),
+            pomodoro,
+            eisenhower: EisenhowerViewState::default(),
+            viewing_task_id: None,
+            quick_add: QuickAddState::default(),
+            editing_sticky_id: None,
+            close_confirm_open: false,
+            close_confirm_error: None,
+            allow_close_with_unsaved: false,
+            theme_refresh_requested: false,
+        };
+
+        state.ensure_eisenhower_cache();
+        assert_eq!(state.eisenhower.buckets.q1.len(), 1);
+        assert_eq!(state.eisenhower.buckets.q2.len(), 1);
+        assert_eq!(state.eisenhower.buckets.q3.len(), 1);
+
+        state.workspace = ws2;
+        state.reset_transient_state_after_workspace_reload();
+        state.ensure_eisenhower_cache();
+
+        assert!(state.eisenhower.buckets.q1.is_empty());
+        assert!(state.eisenhower.buckets.q2.is_empty());
+        assert!(state.eisenhower.buckets.q3.is_empty());
+        assert!(state.eisenhower.buckets.q4.is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

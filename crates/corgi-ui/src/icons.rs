@@ -5,6 +5,8 @@
 
 use egui::{Color32, RichText, Sense, Ui, Vec2};
 
+use crate::metrics::font_icon;
+
 /// Embedded icon font bytes (`corgi-icons.ttf`, ~22.7 KB).
 pub const ICON_FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/corgi-icons.ttf");
 
@@ -140,7 +142,7 @@ pub const FILE_IMAGE: &str = "\u{E02E}";
 /// Build styled [`RichText`] for an icon glyph at the given point size and color.
 #[inline]
 pub fn icon_text(icon: &str, size: f32, color: Color32) -> RichText {
-    RichText::new(icon).size(size).color(color)
+    RichText::new(icon).font(font_icon(size)).color(color)
 }
 
 /// Render a non-interactive icon label at the given size and color.
@@ -148,16 +150,18 @@ pub fn icon_label(ui: &mut Ui, icon: &str, size: f32, color: Color32) -> egui::R
     ui.label(icon_text(icon, size, color))
 }
 
-/// Render a compact square icon button with a hover tooltip.
+/// Render a compact square icon button (>= 32x32 hit target) with a hover tooltip and accessible label.
 pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> egui::Response {
-    let size = Vec2::splat(ui.spacing().interact_size.y);
-    let btn = egui::Button::new(RichText::new(icon).size(15.0))
+    let dim = ui.spacing().interact_size.y.max(32.0);
+    let size = Vec2::splat(dim);
+    let btn = egui::Button::new(RichText::new(icon).font(font_icon(18.0)))
         .min_size(size)
         .sense(Sense::click());
     let resp = ui.add(btn);
-    if tooltip.is_empty() {
-        resp
-    } else {
+    if !tooltip.is_empty() {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
         resp.on_hover_text(tooltip)
+    } else {
+        resp
     }
 }

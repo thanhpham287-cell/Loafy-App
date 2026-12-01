@@ -5,10 +5,10 @@ use egui::{
     Stroke, Ui, Vec2, Widget, WidgetText,
 };
 
-use crate::metrics::UiMetrics;
+use crate::metrics::{font_semibold, UiMetrics};
 use crate::palette::{with_alpha, Palette};
 
-/// Soft elevated rounded card container for grouping related content.
+/// Soft elevated rounded card container for grouping related content (Craft-inspired).
 #[derive(Default)]
 #[must_use = "Call `.show(ui, |ui| ...)` to render the card."]
 pub struct Card {
@@ -17,14 +17,15 @@ pub struct Card {
     padding: Option<Margin>,
     fill: Option<Color32>,
     border_color: Option<Color32>,
-    accent_bar: Option<Color32>,
+    border_width: Option<f32>,
+    heading_divider: bool,
     bordered: bool,
     elevated: bool,
     rounding: Option<Rounding>,
 }
 
 impl Card {
-    /// Create a card with default theme padding (`16px`), soft `12px` corners, and 1px hairline border.
+    /// Create a card with default theme padding (`20px`), soft `16px` corners, and 1px hairline border.
     pub fn new() -> Self {
         Self {
             heading: None,
@@ -32,7 +33,8 @@ impl Card {
             padding: None,
             fill: None,
             border_color: None,
-            accent_bar: None,
+            border_width: None,
+            heading_divider: false,
             bordered: true,
             elevated: true,
             rounding: None,
@@ -69,9 +71,20 @@ impl Card {
         self
     }
 
-    /// Paint a subtle colored accent stripe along the left edge of the card.
-    pub fn accent_bar(mut self, color: Color32) -> Self {
-        self.accent_bar = Some(color);
+    /// Apply Craft-style pastel outer frame (`2.5px` colored border + optional soft tint fill).
+    pub fn craft_frame(mut self, border_color: Color32, tint_fill: Option<Color32>) -> Self {
+        self.bordered = true;
+        self.border_color = Some(border_color);
+        self.border_width = Some(2.5);
+        if let Some(fill) = tint_fill {
+            self.fill = Some(fill);
+        }
+        self
+    }
+
+    /// Draw a subtle 1px hairline divider directly below the card heading/subtitle.
+    pub fn heading_divider(mut self, show: bool) -> Self {
+        self.heading_divider = show;
         self
     }
 
@@ -101,16 +114,19 @@ impl Card {
         let margin = self.padding.unwrap_or_else(|| m.card_margin());
         let rounding = self.rounding.unwrap_or_else(|| Rounding::same(m.radius_lg));
         let stroke = if self.bordered {
-            Stroke::new(1.0_f32, self.border_color.unwrap_or(p.border))
+            Stroke::new(
+                self.border_width.unwrap_or(1.0_f32),
+                self.border_color.unwrap_or(p.border),
+            )
         } else {
             Stroke::NONE
         };
         let shadow = if self.elevated {
             Shadow {
-                offset: egui::vec2(0.0, 2.0),
-                blur: 8.0,
+                offset: egui::vec2(0.0, 5.0),
+                blur: 22.0,
                 spread: 0.0,
-                color: with_alpha(Color32::BLACK, if p.is_dark { 48 } else { 14 }),
+                color: with_alpha(Color32::BLACK, if p.is_dark { 44 } else { 14 }),
             }
         } else {
             Shadow::NONE
@@ -123,38 +139,36 @@ impl Card {
             .inner_margin(margin)
             .shadow(shadow);
 
-        let accent_bar = self.accent_bar;
-        let resp = frame.show(ui, |ui| {
+        frame.show(ui, |ui| {
             if let Some(h) = self.heading {
                 ui.label(
                     RichText::new(h.text())
-                        .size(m.font_ct)
-                        .color(p.text_strong)
-                        .strong(),
+                        .font(font_semibold(m.font_ct))
+                        .color(p.text_strong),
                 );
                 if let Some(sub) = self.subtitle {
                     ui.add_space(2.0);
                     ui.label(RichText::new(sub.text()).size(m.font_sm).color(p.text_muted));
                 }
-                ui.add_space(m.space_sm);
+                if self.heading_divider {
+                    ui.add_space(m.space_sm);
+                    ui.separator();
+                    ui.add_space(m.space_sm);
+                } else {
+                    ui.add_space(m.space_sm);
+                }
             } else if let Some(sub) = self.subtitle {
                 ui.label(RichText::new(sub.text()).size(m.font_sm).color(p.text_muted));
-                ui.add_space(m.space_sm);
+                if self.heading_divider {
+                    ui.add_space(m.space_sm);
+                    ui.separator();
+                    ui.add_space(m.space_sm);
+                } else {
+                    ui.add_space(m.space_sm);
+                }
             }
             add_contents(ui)
-        });
-
-        if let Some(bar_color) = accent_bar {
-            let rect = resp.response.rect;
-            let bar_rect = egui::Rect::from_min_max(
-                egui::pos2(rect.min.x + 1.0, rect.min.y + 8.0),
-                egui::pos2(rect.min.x + 4.5, rect.max.y - 8.0),
-            );
-            ui.painter()
-                .rect_filled(bar_rect, Rounding::same(2.0), bar_color);
-        }
-
-        resp
+        })
     }
 }
 
@@ -167,6 +181,7 @@ pub struct StatCard<'a> {
     accent: Option<Color32>,
     icon: Option<&'a str>,
     width: Option<f32>,
+    clickable: bool,
 }
 
 impl<'a> StatCard<'a> {
@@ -179,6 +194,7 @@ impl<'a> StatCard<'a> {
             accent: None,
             icon: None,
             width: None,
+            clickable: false,
         }
     }
 
@@ -209,6 +225,13 @@ impl<'a> StatCard<'a> {
         self.width = Some(width.max(80.0));
         self
     }
+
+    /// Make this stat card clickable with subtle hover feedback.
+    #[inline]
+    pub fn clickable(mut self, clickable: bool) -> Self {
+        self.clickable = clickable;
+        self
+    }
 }
 
 impl Widget for StatCard<'_> {
@@ -217,7 +240,7 @@ impl Widget for StatCard<'_> {
         let m = UiMetrics::of(ui.ctx());
         let accent = self.accent.unwrap_or(p.primary);
 
-        let min_w = self.width.unwrap_or(0.0);
+        let min_w = self.width.unwrap_or(0.0).min(ui.available_width());
         let frame = Frame::none()
             .fill(p.card)
             .stroke(Stroke::new(1.0_f32, p.border))
@@ -245,19 +268,21 @@ impl Widget for StatCard<'_> {
                         accent,
                     );
                 }
-                ui.label(
-                    RichText::new(self.title)
-                        .size(m.font_sm)
-                        .color(p.text_muted),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(self.title)
+                            .size(m.font_sm)
+                            .color(p.text_muted),
+                    )
+                    .wrap(),
                 );
             });
 
             ui.add_space(6.0);
             ui.label(
                 RichText::new(self.value)
-                    .size(m.font_xl)
-                    .color(p.text_strong)
-                    .strong(),
+                    .font(font_semibold(m.font_xl))
+                    .color(p.text_strong),
             );
 
             if let Some(sub) = self.subtitle {
@@ -267,11 +292,31 @@ impl Widget for StatCard<'_> {
                         ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                     ui.painter()
                         .circle_filled(dot_rect.center(), 3.0, accent);
-                    ui.label(RichText::new(sub).size(m.font_xs).color(p.text_muted));
+                    ui.add(
+                        egui::Label::new(RichText::new(sub).size(m.font_xs).color(p.text_muted))
+                            .wrap(),
+                    );
                 });
             }
         });
 
-        inner.response
+        if self.clickable {
+            let resp = ui.interact(
+                inner.response.rect,
+                inner.response.id.with("stat_click"),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                ui.painter().rect_stroke(
+                    inner.response.rect,
+                    Rounding::same(m.radius_lg),
+                    Stroke::new(1.5, accent),
+                );
+            }
+            resp
+        } else {
+            inner.response
+        }
     }
 }

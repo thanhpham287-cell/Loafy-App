@@ -2,9 +2,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::Instant;
 
 use chrono::{Local, NaiveDate};
-use corgi_core::{BackupInfo, CumulativeGpaSummary};
+use corgi_core::BackupInfo;
 use egui::Color32;
 
 /// Preset palette colors for subjects and timetable slots.
@@ -44,7 +49,7 @@ pub fn subject_icon_glyph(icon_key: &str) -> &'static str {
 /// Parses a `#RRGGBB` or `RRGGBB` hex string into [`Color32`], returning `fallback` on failure.
 pub fn parse_hex_color(hex: &str, fallback: Color32) -> Color32 {
     let clean = hex.trim().trim_start_matches('#');
-    if clean.len() == 6 {
+    if clean.len() == 6 && clean.is_ascii() {
         if let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&clean[0..2], 16),
             u8::from_str_radix(&clean[2..4], 16),
@@ -82,20 +87,6 @@ pub fn format_timestamp_vi(ts_ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ts_ms)
         .map(|dt| dt.with_timezone(&Local).format("%d/%m/%Y %H:%M").to_string())
         .unwrap_or_else(|| "—".to_string())
-}
-
-/// Human-friendly Vietnamese label for the 7 standard library subfolders.
-pub fn subfolder_display_name(folder: &str) -> &str {
-    match folder {
-        "01_Tai_lieu" => "01 · Tài liệu",
-        "02_Bai_tap" => "02 · Bài tập",
-        "03_De_thi" => "03 · Đề thi",
-        "04_Hinh_anh" => "04 · Hình ảnh",
-        "05_Media" => "05 · Media",
-        "06_Ghi_chu" => "06 · Ghi chú",
-        "99_Khac" => "99 · Khác",
-        other => other,
-    }
 }
 
 /// Expands leading `~/` or `~\` to `$HOME` / `%USERPROFILE%` across macOS, Linux, and Windows.
@@ -149,6 +140,85 @@ pub fn open_path_in_os(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Verifies a local file exists before launching it with the OS default application.
+pub fn open_local_file_checked(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!(
+            "Không tìm thấy tệp tại \"{}\". Tệp gốc có thể đã bị di chuyển hoặc xóa.",
+            path.display()
+        ));
+    }
+    if !path.is_file() {
+        return Err(format!(
+            "Đường dẫn \"{}\" không phải là tệp hợp lệ.",
+            path.display()
+        ));
+    }
+    open_path_in_os(path).map_err(|e| format!("Không thể mở tệp: {e}"))
+}
+
+/// Opens a native OS file picker dialog allowing multi-file selection.
+/// Returns an empty `Vec` if the user cancels or the dialog cannot be opened.
+pub fn pick_files_native(prompt: &str) -> Vec<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(prompt)
+        .pick_files()
+        .unwrap_or_default()
+}
+
+/// Non-blocking wrapper around [`pick_files_native`] so the UI never freezes (`L12`).
+#[derive(Debug, Clone)]
+pub struct PendingFilePicker {
+    done: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Vec<PathBuf>>>>,
+}
+
+impl PendingFilePicker {
+    /// Launches the OS file picker and wakes `ctx` when finished.
+    pub fn spawn(ctx: &egui::Context, prompt: impl Into<String>) -> Self {
+        let prompt_str = prompt.into();
+
+        #[cfg(target_os = "macos")]
+        {
+            // AppKit NSOpenPanel must run on the main thread and opens instantaneously (~50ms).
+            let picked = pick_files_native(&prompt_str);
+            ctx.request_repaint();
+            Self {
+                done: Arc::new(AtomicBool::new(true)),
+                result: Arc::new(Mutex::new(Some(picked))),
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let done = Arc::new(AtomicBool::new(false));
+            let result = Arc::new(Mutex::new(None));
+            let done_bg = Arc::clone(&done);
+            let result_bg = Arc::clone(&result);
+            let ctx_bg = ctx.clone();
+
+            std::thread::spawn(move || {
+                let picked = pick_files_native(&prompt_str);
+                if let Ok(mut guard) = result_bg.lock() {
+                    *guard = Some(picked);
+                }
+                done_bg.store(true, Ordering::Release);
+                ctx_bg.request_repaint();
+            });
+
+            Self { done, result }
+        }
+    }
+
+    /// Returns `Some(paths)` once the background picker completes (`Vec` is empty if cancelled).
+    pub fn try_take(&self) -> Option<Vec<PathBuf>> {
+        if !self.done.load(Ordering::Acquire) {
+            return None;
+        }
+        self.result.lock().ok().and_then(|mut g| g.take())
+    }
+}
+
 /// Reveals a file (or opens its parent directory) in the OS file manager.
 pub fn reveal_path_in_file_manager(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -182,18 +252,9 @@ pub enum NotesSubTab {
     SubjectNotes,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NoteEditorLayout {
-    EditorOnly,
-    #[default]
-    Split,
-    PreviewOnly,
-}
-
 #[derive(Debug, Clone)]
 pub struct NotesViewState {
     pub tab: NotesSubTab,
-    pub layout: NoteEditorLayout,
     pub selected_date: NaiveDate,
     pub visible_month: NaiveDate,
     pub cached_notes_rev: u64,
@@ -202,13 +263,17 @@ pub struct NotesViewState {
     pub new_subject_note_title: String,
     pub open_note_id: Option<String>,
     pub editor_buffer: String,
+    pub blocks: Vec<crate::views::note_editor::NoteBlock>,
+    pub blocks_synced_note_id: Option<String>,
+    pub focused_block: usize,
+    pub request_focus_block: Option<(usize, usize)>,
+    pub table_picker_open: bool,
     pub dirty: bool,
+    pub last_edit_at: Option<Instant>,
+    pub last_save_error: Option<String>,
+    pub sidebar_collapsed: bool,
     pub last_selected_excerpt: String,
-    pub flashcard_modal_open: bool,
-    pub fc_front: String,
-    pub fc_back: String,
-    pub fc_subject_id: Option<String>,
-    pub fc_deck: String,
+    pub last_cursor_range: Option<(usize, usize)>,
 }
 
 impl Default for NotesViewState {
@@ -216,7 +281,6 @@ impl Default for NotesViewState {
         let today = Local::now().date_naive();
         Self {
             tab: NotesSubTab::Daily,
-            layout: NoteEditorLayout::Split,
             selected_date: today,
             visible_month: today,
             cached_notes_rev: 0,
@@ -225,13 +289,17 @@ impl Default for NotesViewState {
             new_subject_note_title: String::new(),
             open_note_id: None,
             editor_buffer: String::new(),
+            blocks: Vec::new(),
+            blocks_synced_note_id: None,
+            focused_block: 0,
+            request_focus_block: None,
+            table_picker_open: false,
             dirty: false,
+            last_edit_at: None,
+            last_save_error: None,
+            sidebar_collapsed: false,
             last_selected_excerpt: String::new(),
-            flashcard_modal_open: false,
-            fc_front: String::new(),
-            fc_back: String::new(),
-            fc_subject_id: None,
-            fc_deck: String::new(),
+            last_cursor_range: None,
         }
     }
 }
@@ -241,10 +309,19 @@ impl NotesViewState {
     pub fn unload_buffer(&mut self) {
         self.open_note_id = None;
         self.dirty = false;
+        self.last_edit_at = None;
+        self.last_save_error = None;
         self.editor_buffer.clear();
         self.editor_buffer.shrink_to_fit();
+        self.blocks.clear();
+        self.blocks.shrink_to_fit();
+        self.blocks_synced_note_id = None;
+        self.focused_block = 0;
+        self.request_focus_block = None;
+        self.table_picker_open = false;
         self.last_selected_excerpt.clear();
         self.last_selected_excerpt.shrink_to_fit();
+        self.last_cursor_range = None;
     }
 }
 
@@ -252,6 +329,7 @@ impl NotesViewState {
 
 #[derive(Debug, Clone)]
 pub struct SubjectsViewState {
+    pub create_modal_open: bool,
     pub new_name: String,
     pub new_semester: String,
     pub new_color: String,
@@ -269,6 +347,7 @@ pub struct SubjectsViewState {
 impl Default for SubjectsViewState {
     fn default() -> Self {
         Self {
+            create_modal_open: false,
             new_name: String::new(),
             new_semester: String::new(),
             new_color: "#4A7C59".to_string(),
@@ -287,134 +366,56 @@ impl Default for SubjectsViewState {
 
 // ── 3. Files Manager State ───────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FilesViewState {
-    pub selected_subfolder: Option<String>,
-    pub import_subfolder: String,
-    pub copy_into_library: bool,
     pub manual_path_input: String,
     pub search_query: String,
     pub status_filter: Option<String>,
     pub editing_note_file_id: Option<String>,
     pub edit_note_buf: String,
+    pub file_picker: Option<PendingFilePicker>,
 }
 
-impl Default for FilesViewState {
-    fn default() -> Self {
-        Self {
-            selected_subfolder: None,
-            import_subfolder: "01_Tai_lieu".to_string(),
-            copy_into_library: true,
-            manual_path_input: String::new(),
-            search_query: String::new(),
-            status_filter: None,
-            editing_note_file_id: None,
-            edit_note_buf: String::new(),
-        }
-    }
-}
-
-// ── 4. Timetable State ───────────────────────────────────────────────────────
-
-#[derive(Debug, Clone)]
-pub struct TimetableViewState {
-    pub filter_subject_id: Option<String>,
-    pub modal_open: bool,
-    pub editing_slot_id: Option<String>,
-    pub day_of_week: u8,
-    pub start_time_str: String,
-    pub end_time_str: String,
-    pub title: String,
-    pub subject_id: Option<String>,
-    pub room: String,
-    pub lecturer: String,
-    pub color: String,
-    pub note: String,
-}
-
-impl Default for TimetableViewState {
-    fn default() -> Self {
-        Self {
-            filter_subject_id: None,
-            modal_open: false,
-            editing_slot_id: None,
-            day_of_week: 1,
-            start_time_str: "07:30".to_string(),
-            end_time_str: "09:30".to_string(),
-            title: String::new(),
-            subject_id: None,
-            room: String::new(),
-            lecturer: String::new(),
-            color: String::new(),
-            note: String::new(),
-        }
-    }
-}
-
-// ── 5. Flashcards & SRS State ────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FlashcardViewMode {
-    #[default]
-    Study,
-    Manage,
-}
+// ── 4. School Portal Links State ─────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
-pub struct FlashcardsViewState {
-    pub mode: FlashcardViewMode,
-    pub filter_subject_id: Option<String>,
-    pub filter_deck: Option<String>,
+pub struct SchoolPortalViewState {
+    pub draft_title: String,
+    pub draft_url: String,
+    pub url_error: Option<String>,
+    pub editing_id: Option<String>,
+}
+
+// ── 5. Exam Prep State (BA06) ────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct ExamPrepViewState {
     pub search_query: String,
-    pub study_flipped: bool,
-    pub session_reviewed: u32,
-    pub modal_open: bool,
-    pub editing_card_id: Option<String>,
-    pub form_front: String,
-    pub form_back: String,
-    pub form_subject_id: Option<String>,
-    pub form_deck: String,
-    pub form_source: String,
+    pub attach_error: Option<String>,
+    pub editing_note_file_id: Option<String>,
+    pub note_draft: String,
+    pub file_picker: Option<PendingFilePicker>,
 }
 
-// ── 6. Grades & GPA State ────────────────────────────────────────────────────
-
-#[derive(Debug, Clone)]
-pub struct GradesViewState {
-    pub selected_semester_id: Option<String>,
-    pub new_semester_name: String,
-    pub new_subject_name: String,
-    pub new_subject_credits: f64,
-    pub new_subject_linked_id: Option<String>,
-    pub cached_grades_rev: u64,
-    pub cached_summary: Option<CumulativeGpaSummary>,
-}
-
-impl Default for GradesViewState {
-    fn default() -> Self {
-        Self {
-            selected_semester_id: None,
-            new_semester_name: String::new(),
-            new_subject_name: String::new(),
-            new_subject_credits: 3.0,
-            new_subject_linked_id: None,
-            cached_grades_rev: 0,
-            cached_summary: None,
-        }
-    }
-}
-
-// ── 7. Settings & Backup State ───────────────────────────────────────────────
+// ── 6. Settings & Backup State ───────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
 pub struct SettingsViewState {
     pub initialized_root: Option<PathBuf>,
     pub workspace_path_input: String,
-    pub lofi_folder_input: String,
     pub manual_restore_zip_input: String,
     pub backups_loaded: bool,
     pub backups: Vec<BackupInfo>,
     pub pending_restore_zip: Option<PathBuf>,
+}
+
+impl SettingsViewState {
+    /// Releases transient backup listing memory when leaving the Settings tab.
+    pub fn release_transient(&mut self) {
+        self.backups.clear();
+        self.backups.shrink_to_fit();
+        self.backups_loaded = false;
+    }
 }
 
 // ── Root StudyViewsState ─────────────────────────────────────────────────────
@@ -424,8 +425,24 @@ pub struct StudyViewsState {
     pub notes: NotesViewState,
     pub subjects: SubjectsViewState,
     pub files: FilesViewState,
-    pub timetable: TimetableViewState,
-    pub flashcards: FlashcardsViewState,
-    pub grades: GradesViewState,
+    pub school: SchoolPortalViewState,
+    pub exam_prep: ExamPrepViewState,
     pub settings: SettingsViewState,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hex_color_handles_valid_invalid_and_multibyte_utf8_safely() {
+        let fb = Color32::from_rgb(10, 20, 30);
+        assert_eq!(parse_hex_color("#4A7C59", fb), Color32::from_rgb(0x4A, 0x7C, 0x59));
+        assert_eq!(parse_hex_color("F5A623", fb), Color32::from_rgb(0xF5, 0xA6, 0x23));
+        assert_eq!(parse_hex_color("", fb), fb);
+        assert_eq!(parse_hex_color("#12345", fb), fb);
+        // 6 UTF-8 bytes ("ăâê" = 3 two-byte chars) must not panic on byte slicing.
+        assert_eq!(parse_hex_color("ăâê", fb), fb);
+        assert_eq!(parse_hex_color("#ăâê", fb), fb);
+    }
 }

@@ -1,18 +1,18 @@
-//! Library file manager per subject & subfolder with OS drag-and-drop import,
-//! manual path import, macOS `open` / Finder `open -R`, and safe move to `Trash/`.
+//! Library file manager per subject (path-only links, OS drag-and-drop,
+//! native file picker, manual path import, and safe unlink without touching original files).
 
-use std::path::Path;
-
-use corgi_core::{now_ms, STANDARD_LIBRARY_SUBFOLDERS};
+use corgi_core::{normalize_nfc, now_ms};
 use corgi_ui::{
-    icons, Badge, BadgeTone, Card, Modal, Palette, Tag, UiExt, UiMetrics,
+    font_icon, icons, ActionButton, Badge, BadgeTone, ButtonSize, Card, Modal, Palette, UiExt,
+    UiMetrics,
 };
 use egui::{RichText, ScrollArea, Stroke, TextEdit, Ui};
 
 use crate::state::AppState;
+use crate::stickers::file_type_badge_info;
 use crate::views::study_state::{
-    expand_tilde, file_manager_label, format_timestamp_vi, open_path_in_os, parse_hex_color,
-    reveal_path_in_file_manager, subfolder_display_name,
+    expand_tilde, file_manager_label, format_timestamp_vi, open_local_file_checked,
+    parse_hex_color, reveal_path_in_file_manager, PendingFilePicker,
 };
 
 #[derive(Clone)]
@@ -28,18 +28,43 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = Palette::of(ui.ctx());
     let m = UiMetrics::of(ui.ctx());
 
+    // Poll non-blocking file picker if open (L12)
+    if let Some(picker) = state.study.files.file_picker.as_ref() {
+        if let Some(picked) = picker.try_take() {
+            state.study.files.file_picker = None;
+            if !picked.is_empty() {
+                let subject_id = state.selected_subject_id.clone();
+                let mut linked = 0usize;
+                for p in picked {
+                    match state.workspace.import_file(&p, subject_id.as_deref(), "") {
+                        Ok(_) => linked += 1,
+                        Err(err) => {
+                            state
+                                .toasts
+                                .error("Không thể liên kết tệp", Some(err.to_string()));
+                        }
+                    }
+                }
+                if linked > 0 {
+                    state.toasts.success(format!(
+                        "Đã liên kết {linked} tệp (không tạo bản sao)."
+                    ));
+                }
+            }
+        }
+    }
+
     // Handle OS drag-and-drop files anywhere on this view
     handle_dropped_files(ui.ctx(), state);
     let hovering_files = !ui.ctx().input(|i| i.raw.hovered_files.is_empty());
 
-    // Header + search
-    ui.horizontal(|ui| {
-        ui.section_title("Thư viện Tài liệu & Học liệu");
+    // Header + search (L09: concise placeholder)
+    ui.horizontal_wrapped(|ui| {
+        ui.section_title("Tài liệu học tập");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add(
-                TextEdit::singleline(&mut state.study.files.search_query)
-                    .hint_text(format!("{} Tìm tên tệp, ghi chú...", icons::SEARCH))
-                    .desired_width(240.0),
+                m.singleline_input(&mut state.study.files.search_query, "Tìm tài liệu...")
+                    .desired_width((200.0 * m.font_scale).min(ui.available_width().max(140.0))),
             );
         });
     });
@@ -92,45 +117,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     }
                 }
             });
-
-            ui.space_xs();
-            ui.horizontal_wrapped(|ui| {
-                ui.muted_label("Thư mục con:");
-                let all_sub = state.study.files.selected_subfolder.is_none();
-                if Tag::new("Tất cả")
-                    .selected(all_sub)
-                    .show(ui)
-                    .response
-                    .clicked()
-                {
-                    state.study.files.selected_subfolder = None;
-                }
-                for sub in STANDARD_LIBRARY_SUBFOLDERS {
-                    let sel = state.study.files.selected_subfolder.as_deref() == Some(sub);
-                    if Tag::new(subfolder_display_name(sub))
-                        .selected(sel)
-                        .color(p.primary)
-                        .show(ui)
-                        .response
-                        .clicked()
-                    {
-                        state.study.files.selected_subfolder = if sel {
-                            None
-                        } else {
-                            Some(sub.to_string())
-                        };
-                        state.study.files.import_subfolder = sub.to_string();
-                    }
-                }
-            });
         });
 
     ui.space_sm();
 
-    // Drag & Drop Zone + Manual Path Import Card
+    // Drag & Drop Zone + Native Picker + Manual Path Import Card (path-only)
     let drop_border = if hovering_files { p.primary } else { p.border };
     let drop_fill = if hovering_files {
-        corgi_ui::with_alpha(p.primary, if p.is_dark { 38 } else { 22 })
+        p.selected_bg
     } else {
         p.card
     };
@@ -141,65 +135,91 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         .padding(egui::Margin::symmetric(14.0, 12.0))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                icons::icon_label(ui, icons::UPLOAD, m.font_lg, p.primary);
+                icons::icon_label(ui, icons::UPLOAD, m.font_xl, p.primary);
                 if hovering_files {
-                    ui.strong_label("Thả tệp vào đây để nhập ngay vào thư viện môn học!");
+                    ui.strong_label("Thả tệp vào đây để liên kết ngay vào tài liệu môn học!");
                 } else {
-                    ui.strong_label("Kéo & thả tệp từ Finder vào cửa sổ hoặc nhập đường dẫn bên dưới");
+                    ui.strong_label("Kéo & thả tệp từ Finder hoặc chọn tệp");
                 }
-
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.checkbox(
-                        &mut state.study.files.copy_into_library,
-                        "Sao chép vào Library/ (khuyên dùng)",
-                    );
-
-                    egui::ComboBox::from_id_salt("files_import_subfolder")
-                        .selected_text(subfolder_display_name(&state.study.files.import_subfolder))
-                        .width(150.0)
-                        .show_ui(ui, |ui| {
-                            for sub in STANDARD_LIBRARY_SUBFOLDERS {
-                                let sel = state.study.files.import_subfolder == sub;
-                                if ui
-                                    .selectable_label(sel, subfolder_display_name(sub))
-                                    .clicked()
-                                {
-                                    state.study.files.import_subfolder = sub.to_string();
-                                }
-                            }
-                        });
-                    ui.muted_label("Đích:");
+                    let picking = state.study.files.file_picker.is_some();
+                    if ui
+                        .add(
+                            ActionButton::primary(if picking {
+                                "Đang mở hộp chọn..."
+                            } else {
+                                "Chọn tệp"
+                            })
+                            .icon(icons::PLUS)
+                            .size(ButtonSize::Small)
+                            .enabled(!picking),
+                        )
+                        .clicked()
+                    {
+                        state.study.files.file_picker = Some(PendingFilePicker::spawn(
+                            ui.ctx(),
+                            "Chọn tài liệu học tập",
+                        ));
+                    }
                 });
             });
 
             ui.space_xs();
-            ui.horizontal(|ui| {
-                let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // L05: Measure button width dynamically by font_scale and stack on narrow screens so "Thêm đường dẫn" never clips
+            let add_path_btn_w = (152.0 * m.font_scale).max(152.0);
+            let card_avail = ui.available_width();
+            let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if card_avail < add_path_btn_w + 220.0 {
                 let input_resp = ui.add(
-                    TextEdit::singleline(&mut state.study.files.manual_path_input)
-                        .hint_text("Nhập đường dẫn tệp (VD: ~/Downloads/Bai_giang_chuong_1.pdf)...")
-                        .desired_width((ui.available_width() - 125.0).max(160.0)),
+                    m.singleline_input(
+                        &mut state.study.files.manual_path_input,
+                        "Nhập đường dẫn tệp (VD: ~/Downloads/Bai_giang.pdf)...",
+                    )
+                    .desired_width(f32::INFINITY),
                 );
-
-                let import_btn = egui::Button::new(
-                    RichText::new(format!("{} Nhập tệp", icons::PLUS))
-                        .color(p.on_primary)
-                        .strong(),
-                )
-                .fill(p.primary);
-
-                if ui.add(import_btn).clicked() || (input_resp.lost_focus() && enter_pressed) {
+                ui.add_space(4.0);
+                if ui
+                    .add(
+                        ActionButton::secondary("Thêm đường dẫn")
+                            .icon(icons::PLUS)
+                            .size(ButtonSize::Small),
+                    )
+                    .clicked()
+                    || (input_resp.lost_focus() && enter_pressed)
+                {
                     import_manual_path(state);
                 }
-            });
+            } else {
+                ui.horizontal(|ui| {
+                    let input_w = (card_avail - add_path_btn_w - 16.0).max(160.0);
+                    let input_resp = ui.add(
+                        m.singleline_input(
+                            &mut state.study.files.manual_path_input,
+                            "Nhập đường dẫn tệp (VD: ~/Downloads/Bai_giang.pdf)...",
+                        )
+                        .desired_width(input_w),
+                    );
+
+                    if ui
+                        .add(
+                            ActionButton::secondary("Thêm đường dẫn")
+                                .icon(icons::PLUS)
+                                .size(ButtonSize::Small),
+                        )
+                        .clicked()
+                        || (input_resp.lost_focus() && enter_pressed)
+                    {
+                        import_manual_path(state);
+                    }
+                });
+            }
         });
 
     ui.space_sm();
 
-    // Filter file indices
-    let query = state.study.files.search_query.trim().to_lowercase();
+    // Filter file indices (normalize NFC so decomposed macOS filenames match search)
+    let query = normalize_nfc(state.study.files.search_query.trim()).to_lowercase();
     let subj_filter = state.selected_subject_id.as_deref();
-    let sub_filter = state.study.files.selected_subfolder.as_deref();
     let status_filter = state.study.files.status_filter.as_deref();
 
     let mut filtered_indices: Vec<usize> = state
@@ -211,19 +231,17 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             Some(sid) => f.subject_id.as_deref() == Some(sid),
             None => true,
         })
-        .filter(|(_, f)| match sub_filter {
-            Some(sf) => f.relative_path.contains(sf),
-            None => true,
-        })
         .filter(|(_, f)| match status_filter {
             Some(st) => f.status == st,
             None => true,
         })
         .filter(|(_, f)| {
             query.is_empty()
-                || f.name.to_lowercase().contains(&query)
-                || f.note.to_lowercase().contains(&query)
-                || f.relative_path.to_lowercase().contains(&query)
+                || normalize_nfc(&f.name).to_lowercase().contains(&query)
+                || normalize_nfc(&f.note).to_lowercase().contains(&query)
+                || normalize_nfc(&f.relative_path)
+                    .to_lowercase()
+                    .contains(&query)
         })
         .map(|(i, _)| i)
         .collect();
@@ -247,137 +265,217 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         });
     } else {
         let mut action: Option<FileRowAction> = None;
-        let row_height = 66.0;
+        let avail_w = ui.available_width();
+        let narrow_row = avail_w < 780.0 || m.font_scale > 1.25;
+        let compact_actions = avail_w < 1020.0 || m.font_scale > 1.05;
 
-        ScrollArea::vertical()
-            .id_salt("files_virtual_list")
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, filtered_indices.len(), |ui, range| {
-                for row_i in range {
-                    let idx = filtered_indices[row_i];
-                    let file = &state.workspace.files[idx];
-                    let subj = file
-                        .subject_id
-                        .as_deref()
-                        .and_then(|sid| state.workspace.subjects.iter().find(|s| s.id == sid));
-                    let file_icon = icon_for_filename(&file.name);
+        let render_file_row = |ui: &mut Ui, idx: usize, action: &mut Option<FileRowAction>| {
+            let file = &state.workspace.files[idx];
+            let subj = file
+                .subject_id
+                .as_deref()
+                .and_then(|sid| state.workspace.subjects.iter().find(|s| s.id == sid));
+            let (file_icon, ext_label) = file_type_badge_info(&file.name);
+            let display_name = normalize_nfc(&file.name);
 
-                    egui::Frame::none()
-                        .fill(p.card)
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .rounding(egui::Rounding::same(m.radius_md))
-                        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                icons::icon_label(ui, file_icon, m.font_lg, p.primary);
+            let render_actions = |ui: &mut Ui, action: &mut Option<FileRowAction>| {
+                if compact_actions {
+                    ui.menu_button(
+                        RichText::new(icons::ELLIPSIS_H)
+                            .font(font_icon(m.font_md))
+                            .color(p.text),
+                        |ui| {
+                            if ui
+                                .button(format!(
+                                    "{} Hiện trong {}",
+                                    icons::FOLDER_OPEN,
+                                    file_manager_label()
+                                ))
+                                .clicked()
+                            {
+                                *action =
+                                    Some(FileRowAction::RevealInFinder(file.relative_path.clone()));
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(format!("{} Ghi chú tệp", icons::EDIT))
+                                .clicked()
+                            {
+                                *action = Some(FileRowAction::EditNote(file.id.clone()));
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(format!("{} Gỡ khỏi danh sách", icons::TRASH))
+                                .clicked()
+                            {
+                                *action = Some(FileRowAction::MoveToTrash(file.id.clone()));
+                                ui.close_menu();
+                            }
+                        },
+                    )
+                    .response
+                    .on_hover_text("Thao tác khác (Finder, Ghi chú, Gỡ)");
+                } else {
+                    if icons::icon_button(
+                        ui,
+                        icons::TRASH,
+                        "Gỡ khỏi danh sách (giữ nguyên tệp gốc trên máy)",
+                    )
+                    .clicked()
+                    {
+                        *action = Some(FileRowAction::MoveToTrash(file.id.clone()));
+                    }
 
-                                ui.vertical(|ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.strong_label(&file.name);
-                                        if let Some(s) = subj {
-                                            let c = parse_hex_color(&s.color, p.secondary);
-                                            ui.add(Badge::new(&s.name).color(c));
-                                        }
-                                        let (st_label, st_tone) = status_badge_meta(&file.status);
-                                        ui.add(Badge::new(st_label).tone(st_tone));
-                                    });
+                    if icons::icon_button(ui, icons::EDIT, "Ghi chú ngắn cho tệp").clicked() {
+                        *action = Some(FileRowAction::EditNote(file.id.clone()));
+                    }
 
-                                    let subtitle = if file.note.trim().is_empty() {
-                                        format!(
-                                            "{}  •  {}",
-                                            file.relative_path,
-                                            format_timestamp_vi(file.created_at)
-                                        )
-                                    } else {
-                                        format!("Ghi chú: {}  •  {}", file.note, file.relative_path)
-                                    };
-                                    ui.label(
-                                        RichText::new(subtitle)
-                                            .size(m.font_xs)
-                                            .color(p.text_muted),
-                                    );
-                                });
+                    if ui
+                        .add(
+                            ActionButton::secondary(file_manager_label())
+                                .icon(icons::FOLDER_OPEN)
+                                .size(ButtonSize::Small),
+                        )
+                        .on_hover_text("Hiện trong trình quản lý tệp")
+                        .clicked()
+                    {
+                        *action = Some(FileRowAction::RevealInFinder(file.relative_path.clone()));
+                    }
+                }
 
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if icons::icon_button(
-                                            ui,
-                                            icons::TRASH,
-                                            "Chuyển vào Thùng rác (Trash/)",
-                                        )
-                                        .clicked()
-                                        {
-                                            action = Some(FileRowAction::MoveToTrash(
-                                                file.id.clone(),
-                                            ));
-                                        }
+                let next_status = next_file_status(&file.status);
+                if ui
+                    .add(ActionButton::secondary("Đổi trạng thái").size(ButtonSize::Small))
+                    .on_hover_text("Chuyển trạng thái: Chưa xem -> Đang học -> Đã xong")
+                    .clicked()
+                {
+                    *action = Some(FileRowAction::SetStatus {
+                        file_id: file.id.clone(),
+                        status: next_status.to_string(),
+                    });
+                }
 
-                                        if icons::icon_button(
-                                            ui,
-                                            icons::EDIT,
-                                            "Ghi chú ngắn cho tệp",
-                                        )
-                                        .clicked()
-                                        {
-                                            action =
-                                                Some(FileRowAction::EditNote(file.id.clone()));
-                                        }
+                if ui
+                    .add(
+                        ActionButton::primary("Mở")
+                            .icon(icons::EXTERNAL_LINK)
+                            .size(ButtonSize::Small),
+                    )
+                    .on_hover_text("Mở bằng ứng dụng mặc định")
+                    .clicked()
+                {
+                    *action = Some(FileRowAction::OpenExternal(file.relative_path.clone()));
+                }
+            };
 
-                                        if ui
-                                            .small_button(format!(
-                                                "{} {}",
-                                                icons::FOLDER_OPEN,
-                                                file_manager_label()
-                                            ))
-                                            .on_hover_text(
-                                                "Hiển thị vị trí tệp trong trình quản lý tệp của hệ điều hành",
-                                            )
-                                            .clicked()
-                                        {
-                                            action = Some(FileRowAction::RevealInFinder(
-                                                file.relative_path.clone(),
-                                            ));
-                                        }
+            let render_info = |ui: &mut Ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&display_name)
+                                .size(m.font_md)
+                                .color(p.text_strong)
+                                .strong(),
+                        )
+                        .truncate(),
+                    );
+                    if let Some(s) = subj {
+                        let c = parse_hex_color(&s.color, p.secondary);
+                        ui.add(Badge::new(&s.name).color(c));
+                    }
+                    let (st_label, st_tone) = status_badge_meta(&file.status);
+                    ui.add(Badge::new(st_label).tone(st_tone));
+                });
 
-                                        if ui
-                                            .small_button(format!("{} Mở", icons::EXTERNAL_LINK))
-                                            .on_hover_text(
-                                                "Mở bằng ứng dụng mặc định của hệ điều hành",
-                                            )
-                                            .clicked()
-                                        {
-                                            action = Some(FileRowAction::OpenExternal(
-                                                file.relative_path.clone(),
-                                            ));
-                                        }
+                let subtitle = if file.note.trim().is_empty() {
+                    format_timestamp_vi(file.created_at)
+                } else {
+                    format!("Ghi chú: {}", file.note)
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(subtitle).size(m.font_xs).color(p.text_muted))
+                        .truncate(),
+                );
+            };
 
-                                        // Quick status cycle
-                                        let next_status = next_file_status(&file.status);
-                                        if ui
-                                            .small_button("Đổi TT")
-                                            .on_hover_text("Chuyển trạng thái: Chưa xem -> Đang học -> Đã xong")
-                                            .clicked()
-                                        {
-                                            action = Some(FileRowAction::SetStatus {
-                                                file_id: file.id.clone(),
-                                                status: next_status.to_string(),
-                                            });
-                                        }
-                                    },
-                                );
-                            });
+            egui::Frame::none()
+                .fill(p.card)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .rounding(egui::Rounding::same(m.radius_md))
+                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if narrow_row {
+                        ui.horizontal(|ui| {
+                            icons::icon_label(ui, file_icon, m.font_xl, p.primary);
+                            ui.add(Badge::new(ext_label).tone(BadgeTone::Neutral));
+                            ui.vertical(render_info);
                         });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            render_actions(ui, action);
+                        });
+                    } else {
+                        let row_w = ui.available_width();
+                        let actions_w = if compact_actions {
+                            255.0 * m.font_scale.max(1.0)
+                        } else {
+                            400.0 * m.font_scale.max(1.0)
+                        };
+                        let left_w = (row_w - 86.0 - actions_w - 16.0).max(120.0);
+                        ui.horizontal(|ui| {
+                            icons::icon_label(ui, file_icon, m.font_xl, p.primary);
+                            ui.add(Badge::new(ext_label).tone(BadgeTone::Neutral));
+
+                            ui.vertical(|ui| {
+                                ui.set_width(left_w);
+                                ui.set_max_width(left_w);
+                                render_info(ui);
+                            });
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    render_actions(ui, action);
+                                },
+                            );
+                        });
+                    }
+                });
+        };
+
+        let scroll = ScrollArea::vertical()
+            .id_salt("files_virtual_list")
+            .auto_shrink([false, false]);
+
+        if filtered_indices.len() <= 200 {
+            scroll.show(ui, |ui| {
+                for &idx in &filtered_indices {
+                    render_file_row(ui, idx, &mut action);
+                    ui.add_space(4.0);
                 }
             });
+        } else {
+            let row_height = if narrow_row {
+                104.0 * m.font_scale.max(1.0)
+            } else {
+                68.0 * m.font_scale.max(1.0)
+            };
+            scroll.show_rows(ui, row_height, filtered_indices.len(), |ui, range| {
+                for row_i in range {
+                    render_file_row(ui, filtered_indices[row_i], &mut action);
+                }
+            });
+        }
 
         if let Some(act) = action {
             execute_file_action(state, act);
         }
     }
 
-    render_file_note_modal(ui.ctx(), state, &p);
+    render_file_note_modal(ui.ctx(), state);
 }
 
 fn handle_dropped_files(ctx: &egui::Context, state: &mut AppState) {
@@ -387,25 +485,21 @@ fn handle_dropped_files(ctx: &egui::Context, state: &mut AppState) {
     }
 
     let subject_id = state.selected_subject_id.clone();
-    let subfolder = state.study.files.import_subfolder.clone();
-    let copy_into_lib = state.study.files.copy_into_library;
 
     let mut imported_count = 0usize;
     for df in dropped {
         if let Some(path) = df.path {
-            match state.workspace.import_file(
-                &path,
-                subject_id.as_deref(),
-                &subfolder,
-                copy_into_lib,
-            ) {
+            match state
+                .workspace
+                .import_file(&path, subject_id.as_deref(), "")
+            {
                 Ok(_) => {
                     imported_count += 1;
                 }
                 Err(err) => {
                     state
                         .toasts
-                        .error("Không thể nhập tệp kéo-thả", Some(err.to_string()));
+                        .error("Không thể liên kết tệp kéo-thả", Some(err.to_string()));
                 }
             }
         }
@@ -414,7 +508,7 @@ fn handle_dropped_files(ctx: &egui::Context, state: &mut AppState) {
     if imported_count > 0 {
         state
             .toasts
-            .success(format!("Đã nhập {imported_count} tệp vào thư viện!"));
+            .success(format!("Đã thêm {imported_count} tệp!"));
     }
 }
 
@@ -426,18 +520,16 @@ fn import_manual_path(state: &mut AppState) {
     }
     let path = expand_tilde(raw);
     let subject_id = state.selected_subject_id.clone();
-    let subfolder = state.study.files.import_subfolder.clone();
-    let copy_into_lib = state.study.files.copy_into_library;
 
     match state
         .workspace
-        .import_file(&path, subject_id.as_deref(), &subfolder, copy_into_lib)
+        .import_file(&path, subject_id.as_deref(), "")
     {
         Ok(entry) => {
             state.study.files.manual_path_input.clear();
             state
                 .toasts
-                .success(format!("Đã nhập tệp \"{}\"", entry.name));
+                .success(format!("Đã liên kết tệp \"{}\"", entry.name));
         }
         Err(err) => {
             state
@@ -449,27 +541,22 @@ fn import_manual_path(state: &mut AppState) {
 
 fn execute_file_action(state: &mut AppState, action: FileRowAction) {
     match action {
-        FileRowAction::OpenExternal(stored_path) => match state.workspace.resolve_stored_path(&stored_path) {
-            Ok(full) => {
-                if !full.exists() {
-                    state.toasts.error(
-                        "Tệp không tồn tại trên ổ đĩa",
-                        Some(full.to_string_lossy().to_string()),
-                    );
-                    return;
+        FileRowAction::OpenExternal(stored_path) => {
+            match state.workspace.resolve_stored_path(&stored_path) {
+                Ok(full) => {
+                    if let Err(msg) = open_local_file_checked(&full) {
+                        state.toasts.error("Không thể mở tệp", Some(msg));
+                    } else {
+                        state.record_recent_file(&stored_path);
+                    }
                 }
-                if let Err(err) = open_path_in_os(&full) {
+                Err(err) => {
                     state
                         .toasts
-                        .error("Không thể mở tệp ngoài", Some(err.to_string()));
+                        .error("Đường dẫn tệp không hợp lệ", Some(err.to_string()));
                 }
             }
-            Err(err) => {
-                state
-                    .toasts
-                    .error("Đường dẫn tệp không hợp lệ", Some(err.to_string()));
-            }
-        },
+        }
         FileRowAction::RevealInFinder(stored_path) => {
             match state.workspace.resolve_stored_path(&stored_path) {
                 Ok(full) => {
@@ -484,6 +571,8 @@ fn execute_file_action(state: &mut AppState, action: FileRowAction) {
                         state
                             .toasts
                             .error("Không thể mở trình quản lý tệp", Some(err.to_string()));
+                    } else {
+                        state.record_recent_file(&stored_path);
                     }
                 }
                 Err(err) => {
@@ -508,26 +597,21 @@ fn execute_file_action(state: &mut AppState, action: FileRowAction) {
             let _ = state.workspace.save_files();
         }
         FileRowAction::MoveToTrash(file_id) => match state.workspace.move_file_to_trash(&file_id) {
-            Ok(Some(_)) => {
+            Ok(_) => {
                 state
                     .toasts
-                    .info("Đã chuyển tệp vào thư mục Trash/ của Workspace");
-            }
-            Ok(None) => {
-                state
-                    .toasts
-                    .info("Đã gỡ liên kết tệp ngoài (giữ nguyên tệp gốc)");
+                    .info("Đã gỡ liên kết khỏi danh sách (tệp gốc trên máy vẫn giữ nguyên)");
             }
             Err(err) => {
                 state
                     .toasts
-                    .error("Không thể chuyển tệp vào Trash", Some(err.to_string()));
+                    .error("Không thể gỡ liên kết tệp", Some(err.to_string()));
             }
         },
     }
 }
 
-fn render_file_note_modal(ctx: &egui::Context, state: &mut AppState, p: &Palette) {
+fn render_file_note_modal(ctx: &egui::Context, state: &mut AppState) {
     let Some(fid) = state.study.files.editing_note_file_id.clone() else {
         return;
     };
@@ -538,13 +622,10 @@ fn render_file_note_modal(ctx: &egui::Context, state: &mut AppState, p: &Palette
     Modal::new("edit_file_note_modal", &mut open)
         .heading("Ghi chú cho tệp tài liệu")
         .footer(|ui| {
-            let btn = egui::Button::new(
-                RichText::new(format!("{} Lưu ghi chú", icons::SAVE))
-                    .color(p.on_primary)
-                    .strong(),
-            )
-            .fill(p.primary);
-            if ui.add(btn).clicked() {
+            if ui
+                .add(ActionButton::primary("Lưu ghi chú").icon(icons::SAVE))
+                .clicked()
+            {
                 save_clicked = true;
             }
         })
@@ -571,19 +652,6 @@ fn render_file_note_modal(ctx: &egui::Context, state: &mut AppState, p: &Palette
         let _ = state.workspace.save_files();
         state.study.files.editing_note_file_id = None;
         state.toasts.success("Đã cập nhật ghi chú tài liệu");
-    }
-}
-
-fn icon_for_filename(name: &str) -> &'static str {
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => icons::FILE_IMAGE,
-        "md" | "txt" | "pdf" | "doc" | "docx" | "ppt" | "pptx" => icons::FILE_TEXT,
-        _ => icons::FILE,
     }
 }
 

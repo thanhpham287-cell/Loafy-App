@@ -13,10 +13,8 @@ CorgiStudy được thiết kế xoay quanh kỷ luật tiết kiệm tài nguy�
   - `Inter-Vietnamese.ttf` (~53 KB) — đầy đủ toàn bộ dấu tiếng Việt tổ hợp (`U+1EA0–U+1EF9`, `Đ/đ`, `Ă/ă`, `Ơ/ơ`, `Ư/ư`).
   - `JetBrainsMono-Vietnamese.ttf` (~84 KB) — hiển thị code & công thức sắc nét.
   - `corgi-icons.ttf` (~22 KB) — bộ icon vector tối giản, sắc nét ở mọi độ phân giải Retina.
-- **Streaming Audio & Procedural Ambient (`corgi-audio`)**:
-  - Giải mã luồng âm thanh trực tiếp qua `rodio` + `symphonia` (MP3/WAV/OGG/FLAC) thay vì giải nén toàn bộ PCM vào RAM.
-  - Bộ đệm tải nhạc stream qua `ureq` giới hạn dung lượng chặt chẽ theo cơ chế **LRU** trong `Cache/audio/`.
-  - 4 kênh âm thanh nền (*Mưa, Quán cà phê, Lò sưởi, Rừng cây*) được tổng hợp thủ tục thời gian thực (procedural DSP) với mức chiếm dụng RAM tĩnh gần như bằng **0 KB**.
+- **Streaming Audio & Procedural Ambient (`corgi-audio`, crate nền)**:
+  - Giải mã luồng âm thanh (`rodio` + `symphonia`), bộ đệm stream LRU trong `Cache/audio/` và 4 kênh âm thanh nền tổng hợp thủ tục (*Mưa, Quán cà phê, Lò sưởi, Rừng cây*). Hiện crate này nằm ở tầng thư viện và chưa gắn vào giao diện 9 màn hình phát hành hiện tại.
 - **Event-driven 1Hz Repaint (0% CPU khi nhàn rỗi)**: Giao diện chỉ vẽ lại khi có tương tác chuột/bàn phím; chỉ gọi `request_repaint_after(1s)` khi đồng hồ Pomodoro đang đếm hoặc nhạc đang phát.
 - **Zero-Clone UI Caching & Lazy Markdown**:
   - Bộ đếm phiên bản `WorkspaceRevisions` giúp các màn hình Eisenhower, Flashcards, Bảng điểm và Ghi chú chỉ tính toán lại chỉ mục khi dữ liệu thực sự thay đổi (không clone danh sách mỗi frame).
@@ -33,30 +31,27 @@ CorgiStudy được thiết kế xoay quanh kỷ luật tiết kiệm tài nguy�
 
 ---
 
-## 2. Tính năng nổi bật
+## 2. Tính năng trên giao diện (9 màn hình)
 
-- **Tổng quan (Dashboard) & Quick Add (`Cmd+K`)**: Lời chào theo khung giờ Việt Nam, thẻ thống kê KPI trong ngày, danh sách việc ưu tiên kèm nút chạy nhanh Pomodoro `▶`, bảng **Sticky Notes** và chế độ tập trung tối đa **Zen Mode** (ẩn thanh bên).
-- **Ma trận Eisenhower 2x2 + Pomodoro**:
-  - Phân loại công việc trực quan vào 4 góc phần tư **Q1–Q4** (kéo-thả hoặc bấm phím tắt `1..4`).
-  - **Tự động phát hiện khẩn cấp (Auto-Urgency)**: Cảnh báo các công việc **Q2** sắp đến hạn trong vòng 48 giờ hoặc quá hạn để đẩy lên **Q1** chỉ với 1 cú nhấp.
-  - Tự động đẩy công việc đã hoàn thành xuống cuối mỗi ô; gắn trực tiếp phiên Pomodoro 25/5/15 phút với từng đầu việc, thống kê biểu đồ 7 ngày tập trung và tự động fade-out nhạc Lo-fi khi hết giờ.
-- **Ghi chú Hàng ngày (Daily Notes) & Ghi chú Môn học (Subject Notes)**:
-  - Lịch mini đánh dấu ngày có ghi chú, danh sách ảo hóa (`show_rows`) mượt mà với hàng nghìn ghi chú.
-  - Ba chế độ **Soạn thảo / Chia đôi / Xem trước Markdown** (`pulldown-cmark`), lưu nguyên tử tức thì (`Cmd+S`).
-  - Tính năng **"Tạo nhanh Flashcard"** ngay từ đoạn văn bản đang bôi đen trong trình soạn thảo.
+- **Tổng quan (Dashboard) & Thêm việc nhanh (`Cmd+K`)**: Lời chào theo khung giờ Việt Nam, thẻ thống kê KPI trong ngày, danh sách việc ưu tiên kèm nút bắt đầu phiên tập trung `▶`, thẻ nhắc ôn tập đến hạn, bảng **Giấy nhớ nhanh** có thể thu gọn và nút **Ẩn/Hiện thanh bên**.
+- **Việc ưu tiên (Ma trận Eisenhower) & Tập trung (Pomodoro)**:
+  - Phân loại công việc trực quan vào 4 nhóm **Làm ngay (Q1) · Lên lịch (Q2) · Nhờ hỗ trợ (Q3) · Để sau (Q4)** bằng kéo-thả tay nắm, menu chuột hoặc phím tắt `1..4`.
+  - **Tự động phát hiện khẩn cấp (Auto-Urgency)**: Cảnh báo các công việc Q2 sắp đến hạn trong vòng 48 giờ hoặc quá hạn để đẩy lên Q1 chỉ với 1 cú nhấp.
+  - Gắn trực tiếp phiên tập trung 25/5/15 phút với từng đầu việc, hiển thị trạng thái phiên rõ ràng và thống kê biểu đồ 7 ngày tập trung.
+- **Ghi chú (Nhật ký & Ghi chú theo môn)**:
+  - Lịch mini đánh dấu ngày có ghi chú, danh sách ảo hóa (`show_rows`), tự động lưu bản nháp an toàn khi gõ hoặc đóng ứng dụng.
+  - Ba chế độ **Soạn / Chia đôi / Xem trước Markdown** (`pulldown-cmark`), lưu nguyên tử (`Cmd+S`), gập/mở cột lịch.
+  - Tính năng **"Tạo thẻ từ ghi chú"** ngay từ đoạn văn bản đang chọn trong trình soạn thảo.
+- **Ôn thẻ Lặp lại Ngắt quãng (SM-2 & FSRS)**:
+  - Hỗ trợ chuyển đổi giữa **SM-2** và **FSRS** trong phần Chi tiết, lọc theo Môn học / Bộ thẻ, và Kho thẻ ảo hóa với các thao tác Sửa / Đặt lại / Xóa.
+  - Hiển thị ngày ôn lại kế tiếp cho 4 mức đánh giá `Quên / Khó / Tốt / Dễ` (hỗ trợ phím `Space` để lật thẻ và `1..4` để chấm mức độ nhớ).
 - **Quản lý Môn học & Thư viện Tài liệu (Subjects & Files)**:
   - Khi tạo môn học mới, hệ thống tự động sinh slug tiếng Việt chuẩn và khởi tạo **7 thư mục con tiêu chuẩn** trong `Library/<slug>/`.
-  - Hỗ trợ kéo-thả tệp từ macOS vào thư viện (sao chép vào `Library/` hoặc giữ liên kết ngoài), lọc theo trạng thái đọc, mở trực tiếp hoặc hiển thị trong Finder, và chuyển an toàn vào `Trash/` thay vì xóa vĩnh viễn.
-- **Thời khóa biểu (Timetable)**: Lưới lịch học Thứ 2 – Chủ nhật trực quan theo ca học, phòng học, giảng viên và màu sắc môn học.
-- **Flashcards Lặp lại Ngắt quãng (SM-2 & FSRS)**:
-  - Chuyển đổi linh hoạt giữa thuật toán cổ điển **SM-2** (tương thích hoàn toàn với dữ liệu cũ) và **FSRS** hiện đại (mục tiêu ghi nhớ 90%).
-  - Hiển thị trước khoảng ngày ôn tập kế tiếp cho cả 4 mức đánh giá `Again / Hard / Good / Easy` (hỗ trợ phím `Space` để lật thẻ và `1..4` để chấm mức độ nhớ).
-- **Bảng điểm & Tính GPA (Grades)**:
-  - Tự động tính điểm trung bình từng môn, GPA học kỳ và GPA tích lũy trên **thang 10**, **thang 4 chuẩn đại học Việt Nam** và **điểm chữ (`A` → `F`)**.
-  - Hỗ trợ cả trọng số thập phân (`0.1 / 0.3 / 0.6`), phần trăm (`10 / 30 / 60`), thang điểm cột tùy chỉnh và tùy chọn miễn tính GPA (ví dụ: Giáo dục thể chất).
-- **Trình phát Lo-fi & 4-Channel Ambient Mixer**:
-  - Điều khiển nhạc Lo-fi (quét thư mục nhạc cá nhân hoặc stream URL) ngay trên thanh Topbar, kết hợp bộ trộn độc lập 4 kênh âm thanh nền (*Rain, Cafe, Fireplace, Forest*) và nút **"Dọn cache nhạc"** 1 chạm trong Cài đặt.
-- **Giao diện Sáng / Tối / Tự động (18:00 – 06:00)**: Bảng màu *Warm Paper & Matcha* (Light) dịu mắt ban ngày và *Midnight Café* (Dark) ấm áp ban đêm.
+  - Hỗ trợ kéo-thả hoặc nhập đường dẫn tệp vào thư viện (sao chép vào `Library/` hoặc giữ liên kết ngoài), lọc theo trạng thái đọc, mở trực tiếp hoặc hiện trong Finder, và chuyển an toàn vào `Trash/`.
+- **Trang trường (School Portal)**: Lưu trữ, kiểm tra hợp lệ và mở nhanh các liên kết cổng sinh viên, lịch học, xem điểm, hệ thống học trực tuyến trên trình duyệt mặc định.
+- **Cài đặt & Sao lưu/Khôi phục**: Đổi giao diện Sáng / Tối / Giao diện tự đổi (18:00 – 06:00), chỉnh cỡ chữ, thời lượng tập trung, đổi thư mục dữ liệu bền vững và sao lưu/khôi phục `.zip` an toàn (staging + rollback).
+
+> **Lưu ý về phạm vi**: Các mô-đun *Thời khóa biểu*, *Bảng điểm/GPA* (trong `corgi-core`) và *Trình phát Lo-fi* (`corgi-audio`) hiện tồn tại ở tầng thư viện lõi để tương thích dữ liệu `CorgiStudy/`, chưa được bật thành màn hình trên giao diện phát hành hiện tại.
 
 ---
 
@@ -107,8 +102,8 @@ Dự án được chia thành 4 crate độc lập trong `crates/`:
 | :--- | :--- |
 | `crates/corgi-core` | Mô hình dữ liệu `serde`, quản lý `Workspace` nguyên tử, logic Eisenhower, thuật toán SM-2 & FSRS, tính GPA và sao lưu/khôi phục `.zip` (chống ZipSlip). |
 | `crates/corgi-ui` | Hệ thống thiết kế `egui` tùy biến (Warm Paper & Matcha / Midnight Café), bộ font tiếng Việt subset nhúng sẵn và các widget tái sử dụng. |
-| `crates/corgi-audio` | Luồng phát nhạc nền độc lập (`rodio`/`symphonia`), trình tạo âm thanh môi trường 4 kênh thời gian thực, fade-out Pomodoro và LRU audio cache. |
-| `crates/corgi-app` | Ứng dụng desktop `eframe` (`glow`) kết nối toàn bộ trạng thái, thanh công cụ Topbar, Sidebar, Quick Add và 10 màn hình chức năng. |
+| `crates/corgi-audio` | Crate nền phát nhạc & âm thanh môi trường 4 kênh (`rodio`/`symphonia`), LRU audio cache (đã tách khỏi workspace build qua `exclude` trong `Cargo.toml` để giảm dung lượng & thời gian biên dịch; bật lại bằng cách đưa vào `members`). |
+| `crates/corgi-app` | Ứng dụng desktop `eframe` (`glow`) kết nối toàn bộ trạng thái, thanh công cụ Topbar, Sidebar, Thêm việc và 9 màn hình chức năng. |
 
 ---
 
@@ -131,6 +126,14 @@ cargo run --release -p corgi-app
 ```
 
 > **Lưu ý**: Trong quá trình phát triển cục bộ, chỉ chạy trực tiếp bằng `cargo run --release -p corgi-app` (hoặc binary `target/release/corgi-app`), **không** đóng gói `.app` thủ công trong workspace để giữ thư mục mã nguồn luôn gọn sạch.
+
+### Giữ thư mục build gọn
+
+- Workspace đã cấu hình `[profile.dev]` với `debug = "line-tables-only"` và `[profile.dev.package."*"] debug = false` trong `Cargo.toml` để hạn chế phình `target/debug/` khi chạy test/clippy.
+- Sau khi phát triển hoặc chạy test xong, có thể xóa riêng artifact debug mà vẫn giữ lại bản chạy `target/release/corgi-app` bằng lệnh:
+  ```bash
+  cargo clean --profile dev
+  ```
 
 ---
 

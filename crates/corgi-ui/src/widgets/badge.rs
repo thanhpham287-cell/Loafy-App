@@ -5,8 +5,8 @@ use egui::{
 };
 
 use crate::icons;
-use crate::metrics::UiMetrics;
-use crate::palette::{with_alpha, Palette};
+use crate::metrics::{font_icon, UiMetrics};
+use crate::palette::{blend_opaque, ensure_contrast, with_alpha, Palette};
 
 /// Semantic color tone for [`Badge`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,8 +28,8 @@ pub enum BadgeTone {
 }
 
 impl BadgeTone {
-    /// Resolve foreground color from the active [`Palette`].
-    pub fn foreground(self, p: &Palette) -> Color32 {
+    /// Resolve base accent color from the active [`Palette`].
+    fn accent(self, p: &Palette) -> Color32 {
         match self {
             BadgeTone::Primary => p.primary,
             BadgeTone::Success => p.success,
@@ -41,25 +41,34 @@ impl BadgeTone {
         }
     }
 
-    fn background(self, p: &Palette) -> Color32 {
-        let fg = self.foreground(p);
-        let alpha = match self {
+    /// Resolve opaque pill background color so parent card tints never wash out contrast.
+    pub fn background(self, p: &Palette) -> Color32 {
+        let accent = self.accent(p);
+        let base = if p.is_dark { p.surface } else { p.card };
+        let t = match self {
             BadgeTone::Neutral => {
                 if p.is_dark {
-                    44
+                    0.16
                 } else {
-                    32
+                    0.09
                 }
             }
             _ => {
                 if p.is_dark {
-                    50
+                    0.20
                 } else {
-                    34
+                    0.13
                 }
             }
         };
-        with_alpha(fg, alpha)
+        blend_opaque(base, accent, t)
+    }
+
+    /// Resolve foreground color guaranteed to meet WCAG AA (`>= 4.5:1`) on `self.background(p)`.
+    pub fn foreground(self, p: &Palette) -> Color32 {
+        let bg = self.background(p);
+        let raw_fg = self.accent(p);
+        ensure_contrast(raw_fg, bg, p.text_strong, 4.5)
     }
 }
 
@@ -120,7 +129,9 @@ impl Widget for Badge<'_> {
         let bg = self.tone.background(&p);
 
         let label_str: String = if let Some(ic) = self.icon {
-            if self.preserve_case {
+            if self.text.is_empty() {
+                ic.to_owned()
+            } else if self.preserve_case {
                 format!("{ic} {}", self.text)
             } else {
                 format!("{ic} {}", self.text.to_uppercase())
@@ -142,8 +153,9 @@ impl Widget for Badge<'_> {
         let (rect, response) = ui.allocate_exact_size(desired, Sense::hover());
 
         if ui.is_rect_visible(rect) {
+            let border = blend_opaque(bg, fg, 0.24);
             ui.painter()
-                .rect_filled(rect, Rounding::same(m.radius_pill), bg);
+                .rect(rect, Rounding::same(m.radius_pill), bg, Stroke::new(1.0_f32, border));
             let pos = Pos2::new(rect.min.x + pad.x, rect.center().y - galley.size().y * 0.5);
             ui.painter().galley(pos, galley, fg);
         }
@@ -210,11 +222,10 @@ impl<'a> Tag<'a> {
         let (bg, fg, stroke) = if self.selected {
             (accent, p.on_primary, Stroke::NONE)
         } else {
-            (
-                with_alpha(accent, if p.is_dark { 40 } else { 26 }),
-                accent,
-                Stroke::new(1.0_f32, with_alpha(accent, 90)),
-            )
+            let base = if p.is_dark { p.surface } else { p.card };
+            let bg = blend_opaque(base, accent, if p.is_dark { 0.18 } else { 0.12 });
+            let fg = ensure_contrast(accent, bg, p.text_strong, 4.5);
+            (bg, fg, Stroke::new(1.0_f32, blend_opaque(bg, fg, 0.25)))
         };
 
         let mut removed = false;
@@ -236,7 +247,7 @@ impl<'a> Tag<'a> {
                         let x_resp = ui.add(
                             egui::Label::new(
                                 RichText::new(icons::CLOSE)
-                                    .size(m.font_xs)
+                                    .font(font_icon(m.font_sm))
                                     .color(with_alpha(fg, 200)),
                             )
                             .sense(Sense::click()),

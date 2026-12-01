@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use chrono::{Local, Timelike, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 /// Standard 7 subfolders created inside `Library/<subject-slug>/` for every subject.
@@ -33,6 +34,12 @@ pub fn now_ms() -> i64 {
 /// Generates a new UUID v4 string.
 pub fn new_id() -> String {
     Uuid::new_v4().to_string()
+}
+
+/// Normalizes a string (e.g. macOS APFS/HFS+ decomposed NFD filenames) into Unicode NFC
+/// so embedded Vietnamese subset fonts render every diacritic without `??` placeholders.
+pub fn normalize_nfc(input: &str) -> String {
+    input.nfc().collect()
 }
 
 /// Converts a subject or note name into an ASCII lowercase hyphenated slug
@@ -108,10 +115,6 @@ fn default_sticky_color() -> String {
     "#FEF08A".to_string()
 }
 
-fn default_ease_factor() -> f64 {
-    2.5
-}
-
 fn default_true() -> bool {
     true
 }
@@ -141,7 +144,7 @@ fn default_pomodoro_short_break() -> u32 {
 }
 
 fn default_pomodoro_long_break() -> u32 {
-    15
+    20
 }
 
 fn default_pomodoro_cycles() -> u32 {
@@ -302,6 +305,19 @@ impl<'de> Deserialize<'de> for EisenhowerQuadrant {
     }
 }
 
+/// Path-only file attachment linked to a [`Task`] (never copies physical bytes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskAttachment {
+    pub id: String,
+    pub name: String,
+    pub file_path: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TaskRaw {
@@ -313,6 +329,12 @@ struct TaskRaw {
     subject_id: Option<String>,
     #[serde(default)]
     related_file_ids: Vec<String>,
+    #[serde(default)]
+    attachments: Vec<TaskAttachment>,
+    #[serde(default)]
+    lms_url: Option<String>,
+    #[serde(default)]
+    links: Vec<String>,
     #[serde(default)]
     is_important: bool,
     #[serde(default)]
@@ -351,6 +373,12 @@ pub struct Task {
     pub subject_id: Option<String>,
     #[serde(default)]
     pub related_file_ids: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<TaskAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lms_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
     #[serde(default)]
     pub is_important: bool,
     #[serde(default)]
@@ -396,6 +424,9 @@ impl<'de> Deserialize<'de> for Task {
             description: raw.description,
             subject_id: raw.subject_id,
             related_file_ids: raw.related_file_ids,
+            attachments: raw.attachments,
+            lms_url: raw.lms_url,
+            links: raw.links,
             is_important: raw.is_important,
             is_urgent: raw.is_urgent,
             eisenhower_quadrant: quadrant,
@@ -423,6 +454,9 @@ impl Task {
             description: String::new(),
             subject_id: None,
             related_file_ids: Vec::new(),
+            attachments: Vec::new(),
+            lms_url: None,
+            links: Vec::new(),
             is_important,
             is_urgent,
             eisenhower_quadrant: quadrant,
@@ -448,6 +482,24 @@ impl Task {
         };
         self.completed_at = if done { Some(timestamp_ms) } else { None };
         self.updated_at = Some(timestamp_ms);
+    }
+
+    /// Returns all non-empty deduplicated links associated with this task (combining `links` and legacy `lms_url`).
+    pub fn all_links(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for link in &self.links {
+            let t = link.trim();
+            if !t.is_empty() && !out.iter().any(|x| x == t) {
+                out.push(t.to_string());
+            }
+        }
+        if let Some(ref u) = self.lms_url {
+            let t = u.trim();
+            if !t.is_empty() && !out.iter().any(|x| x == t) {
+                out.push(t.to_string());
+            }
+        }
+        out
     }
 
     /// Moves the task to a new Eisenhower quadrant and updates `is_important`/`is_urgent`.
@@ -542,109 +594,6 @@ pub struct LibraryFile {
     pub updated_at: i64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
-}
-
-/// FSRS learning state stored optionally inside a `Flashcard`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum FsrsStateKind {
-    #[default]
-    New,
-    Learning,
-    Review,
-    Relearning,
-}
-
-/// Optional FSRS memory state attached to a flashcard.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FsrsCardState {
-    pub stability: f64,
-    pub difficulty: f64,
-    #[serde(default)]
-    pub elapsed_days: u32,
-    #[serde(default)]
-    pub scheduled_days: u32,
-    #[serde(default)]
-    pub reps: u32,
-    #[serde(default)]
-    pub lapses: u32,
-    #[serde(default)]
-    pub state: FsrsStateKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_review: Option<i64>,
-}
-
-impl Default for FsrsCardState {
-    fn default() -> Self {
-        Self {
-            stability: 0.0,
-            difficulty: 5.0,
-            elapsed_days: 0,
-            scheduled_days: 0,
-            reps: 0,
-            lapses: 0,
-            state: FsrsStateKind::New,
-            last_review: None,
-        }
-    }
-}
-
-/// Flashcard stored in `AppData/flashcards.json`.
-///
-/// Supports SM-2 fields (`interval`, `easeFactor`, `repetitions`, `nextReviewDate`)
-/// and optional `fsrsState` while preserving existing single-sided (`content` + `sourceUrl`)
-/// and two-sided (`content` + `back`) cards.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Flashcard {
-    pub id: String,
-    #[serde(alias = "front")]
-    pub content: String,
-    #[serde(default, alias = "answer", skip_serializing_if = "Option::is_none")]
-    pub back: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deck: Option<String>,
-    #[serde(default)]
-    pub created_at: i64,
-    #[serde(default)]
-    pub next_review_date: i64,
-    #[serde(default)]
-    pub interval: u32,
-    #[serde(default = "default_ease_factor")]
-    pub ease_factor: f64,
-    #[serde(default)]
-    pub repetitions: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fsrs_state: Option<FsrsCardState>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
-}
-
-impl Flashcard {
-    /// Creates a new due flashcard initialized for both SM-2 and optional FSRS.
-    pub fn new(content: impl Into<String>, back: Option<String>, source_url: Option<String>) -> Self {
-        let ts = now_ms();
-        Self {
-            id: new_id(),
-            content: content.into(),
-            back,
-            source_url,
-            subject_id: None,
-            deck: None,
-            created_at: ts,
-            next_review_date: ts,
-            interval: 0,
-            ease_factor: default_ease_factor(),
-            repetitions: 0,
-            fsrs_state: None,
-            extra: BTreeMap::new(),
-        }
-    }
 }
 
 /// Individual grade component (column) inside a subject's grade sheet.
@@ -797,6 +746,19 @@ pub enum ThemeMode {
     Auto,
 }
 
+/// App-wide color scheme preference stored in `AppData/settings.json` (`BA04`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorScheme {
+    /// Warm Paper & Matcha (Xanh rêu — mặc định).
+    #[default]
+    Matcha,
+    /// Calm Slate & Ocean Blue (Xanh lam).
+    Ocean,
+    /// Warm Cream & Chestnut (Kem ấm).
+    WarmCream,
+}
+
 impl ThemeMode {
     /// Resolves whether dark mode should be active at a given local hour (`0..=23`).
     /// `Auto` uses Dark between `18:00` and `05:59` (`hour >= 18 || hour < 6`), Light otherwise.
@@ -812,15 +774,6 @@ impl ThemeMode {
     pub fn is_dark_now(self) -> bool {
         self.is_dark_at_hour(Local::now().hour())
     }
-}
-
-/// Active Spaced Repetition algorithm preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum SrsAlgorithm {
-    #[default]
-    Sm2,
-    Fsrs,
 }
 
 /// Ambient mixer preset state for a single channel (`rain`, `cafe`, `fireplace`, `forest`).
@@ -884,18 +837,49 @@ impl Default for AudioPresets {
     }
 }
 
+/// Saved university portal / external study link stored in `Settings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchoolLink {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+}
+
+impl SchoolLink {
+    pub fn new(title: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            id: new_id(),
+            title: title.into(),
+            url: url.into(),
+        }
+    }
+}
+
+/// Recently opened or revealed file entry tracked in `settings.json` for "Học tiếp".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentOpenedFile {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_id: Option<String>,
+    #[serde(default)]
+    pub opened_at: i64,
+}
+
 /// Global user settings stored in `AppData/settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     #[serde(default)]
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub color_scheme: ColorScheme,
     #[serde(default = "default_font_size")]
     pub font_size: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_path: Option<String>,
-    #[serde(default)]
-    pub srs_algorithm: SrsAlgorithm,
     #[serde(default)]
     pub audio_presets: AudioPresets,
     #[serde(default = "default_pomodoro_work")]
@@ -906,6 +890,10 @@ pub struct Settings {
     pub pomodoro_long_break_minutes: u32,
     #[serde(default = "default_pomodoro_cycles")]
     pub pomodoro_cycles_before_long_break: u32,
+    #[serde(default)]
+    pub school_links: Vec<SchoolLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_files: Vec<RecentOpenedFile>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -914,14 +902,16 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Auto,
+            color_scheme: ColorScheme::Matcha,
             font_size: default_font_size(),
             workspace_path: None,
-            srs_algorithm: SrsAlgorithm::Sm2,
             audio_presets: AudioPresets::default(),
             pomodoro_work_minutes: default_pomodoro_work(),
             pomodoro_short_break_minutes: default_pomodoro_short_break(),
             pomodoro_long_break_minutes: default_pomodoro_long_break(),
             pomodoro_cycles_before_long_break: default_pomodoro_cycles(),
+            school_links: Vec::new(),
+            recent_files: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

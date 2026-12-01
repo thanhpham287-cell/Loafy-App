@@ -8,6 +8,7 @@ use zip::write::FileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::error::{CoreError, Result};
+use crate::workspace::Workspace;
 
 static BACKUP_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -146,60 +147,146 @@ fn to_zip_forward_slashes(path: &Path) -> String {
         .join("/")
 }
 
-/// Restores a `.zip` backup archive into `target_root`.
+/// Restores a `.zip` backup archive into `target_root` transactionally (`KT02`).
 ///
-/// Validates every archive entry via `enclosed_name()` to reject ZipSlip traversal,
-/// and also normalizes legacy double-prefixed paths (`AppData/AppData/...`) if encountered.
+/// Replace semantics:
+/// - Replaces the 5 workspace data folders (`AppData`, `Notes`, `Library`, `Tasks`, `Trash`)
+///   so stale files not present in the archive do not linger after restore.
+/// - Preserves `Backups/` and `Cache/`.
+/// - Extracts and validates the entire archive in a temporary staging directory first,
+///   then swaps atomically with a rollback directory so a corrupt archive or mid-restore
+///   I/O failure leaves the previous workspace intact.
 pub fn restore_backup(zip_path: &Path, target_root: &Path) -> Result<RestoreReport> {
     fs::create_dir_all(target_root)?;
     let file = File::open(zip_path)?;
     let mut archive = ZipArchive::new(file)?;
-    let mut report = RestoreReport::default();
 
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let enclosed = match entry.enclosed_name() {
-            Some(p) => p.to_path_buf(),
-            None => {
-                return Err(CoreError::InvalidPath {
-                    path: PathBuf::from(entry.name()),
-                    reason: "unsafe path in zip archive".to_string(),
-                });
+    let seq = BACKUP_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let staging_dir = target_root.join(format!(".tmp.restore.{pid}.{seq}"));
+    let rollback_dir = target_root.join(format!(".tmp.rollback.{pid}.{seq}"));
+
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)?;
+
+    let extract_res = (|| -> Result<RestoreReport> {
+        let mut report = RestoreReport::default();
+
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            let enclosed = match entry.enclosed_name() {
+                Some(p) => p.to_path_buf(),
+                None => {
+                    return Err(CoreError::InvalidPath {
+                        path: PathBuf::from(entry.name()),
+                        reason: "unsafe path in zip archive".to_string(),
+                    });
+                }
+            };
+
+            let normalized = normalize_legacy_double_prefix(&enclosed);
+            if normalized.as_os_str().is_empty() {
+                continue;
             }
-        };
-
-        let normalized = normalize_legacy_double_prefix(&enclosed);
-        if normalized.as_os_str().is_empty() {
-            continue;
-        }
-        if normalized
-            .file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|n| n == ".DS_Store")
-        {
-            continue;
-        }
-
-        let out_path = target_root.join(&normalized);
-        if entry.is_dir() {
-            if !out_path.exists() {
-                fs::create_dir_all(&out_path)?;
-                report.dirs_created += 1;
+            if normalized
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n == ".DS_Store")
+            {
+                continue;
             }
-        } else {
-            if let Some(parent) = out_path.parent() {
-                if !parent.exists() {
-                    fs::create_dir_all(parent)?;
+
+            let out_path = staging_dir.join(&normalized);
+            if entry.is_dir() {
+                if !out_path.exists() {
+                    fs::create_dir_all(&out_path)?;
                     report.dirs_created += 1;
                 }
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    if !parent.exists() {
+                        fs::create_dir_all(parent)?;
+                        report.dirs_created += 1;
+                    }
+                }
+                let mut out_file = File::create(&out_path)?;
+                let written = io::copy(&mut entry, &mut out_file)?;
+                report.files_restored += 1;
+                report.bytes_written = report.bytes_written.saturating_add(written);
             }
-            let mut out_file = File::create(&out_path)?;
-            let written = io::copy(&mut entry, &mut out_file)?;
-            report.files_restored += 1;
-            report.bytes_written = report.bytes_written.saturating_add(written);
         }
+
+        // Validate staged workspace JSON & directory layout before touching live data.
+        Workspace::load(&staging_dir)?;
+        Ok(report)
+    })();
+
+    let report = match extract_res {
+        Ok(rep) => rep,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
+    };
+
+    if rollback_dir.exists() {
+        let _ = fs::remove_dir_all(&rollback_dir);
+    }
+    if let Err(err) = fs::create_dir_all(&rollback_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(CoreError::Io(err));
     }
 
+    let mut moved_to_rollback: Vec<&'static str> = Vec::new();
+    let mut placed_from_staging: Vec<&'static str> = Vec::new();
+
+    let swap_res = (|| -> Result<()> {
+        for &folder in &BACKUP_FOLDERS {
+            let live = target_root.join(folder);
+            if live.exists() {
+                fs::rename(&live, rollback_dir.join(folder))?;
+                moved_to_rollback.push(folder);
+            }
+        }
+
+        for &folder in &BACKUP_FOLDERS {
+            let staged = staging_dir.join(folder);
+            if staged.exists() {
+                fs::rename(&staged, target_root.join(folder))?;
+                placed_from_staging.push(folder);
+            } else {
+                fs::create_dir_all(target_root.join(folder))?;
+                placed_from_staging.push(folder);
+            }
+        }
+
+        Workspace::load(target_root)?;
+        Ok(())
+    })();
+
+    if let Err(err) = swap_res {
+        // Roll back to previous folders so live workspace remains usable.
+        for &folder in &placed_from_staging {
+            let live = target_root.join(folder);
+            if live.exists() {
+                let _ = fs::remove_dir_all(&live);
+            }
+        }
+        for &folder in &moved_to_rollback {
+            let rb = rollback_dir.join(folder);
+            if rb.exists() {
+                let _ = fs::rename(&rb, target_root.join(folder));
+            }
+        }
+        let _ = fs::remove_dir_all(&staging_dir);
+        let _ = fs::remove_dir_all(&rollback_dir);
+        return Err(err);
+    }
+
+    let _ = fs::remove_dir_all(&staging_dir);
+    let _ = fs::remove_dir_all(&rollback_dir);
     Ok(report)
 }
 

@@ -2,10 +2,16 @@
 resolver = "2"
 members = [
     "crates/corgi-core",
-    "crates/corgi-audio",
     "crates/corgi-ui",
     "crates/corgi-app",
 ]
+exclude = ["crates/corgi-audio"]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = "z"

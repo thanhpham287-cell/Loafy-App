@@ -8,9 +8,90 @@ use serde::Serialize;
 
 use crate::error::{CoreError, Result};
 use crate::models::{
-    new_id, now_ms, slugify, Flashcard, GradeSemester, LibraryFile, NoteIndexItem, PomodoroStats,
-    Settings, StickyNote, Subject, Task, TimetableSlot, STANDARD_LIBRARY_SUBFOLDERS,
+    default_workspace_root, new_id, normalize_nfc, now_ms, slugify, GradeSemester, LibraryFile,
+    NoteIndexItem, PomodoroStats, Settings, StickyNote, Subject, Task, TaskAttachment,
+    TimetableSlot, STANDARD_LIBRARY_SUBFOLDERS,
 };
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct WorkspacePointer {
+    workspace_path: String,
+}
+
+/// Returns the OS-standard application config file used to persist the user's
+/// chosen workspace root directory across restarts (`KT01`).
+pub fn active_workspace_config_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("CorgiStudy")
+                .join("workspace.json");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata).join("CorgiStudy").join("workspace.json");
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("corgistudy").join("workspace.json");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("corgistudy")
+                .join("workspace.json");
+        }
+    }
+    default_workspace_root()
+        .join("AppData")
+        .join("workspace-pointer.json")
+}
+
+/// Loads a saved workspace root pointer from `config_path`, returning `None` if
+/// absent, unreadable, or empty.
+pub fn load_workspace_root_from(config_path: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(config_path).ok()?;
+    let ptr: WorkspacePointer = serde_json::from_str(&raw).ok()?;
+    let trimmed = ptr.workspace_path.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+/// Atomically persists the active workspace root pointer into `config_path`.
+pub fn save_workspace_root_to(config_path: &Path, root: &Path) -> Result<()> {
+    let ptr = WorkspacePointer {
+        workspace_path: root.to_string_lossy().to_string(),
+    };
+    atomic_write_json(config_path, &ptr)
+}
+
+/// Loads the saved workspace root pointer from [`active_workspace_config_path`].
+pub fn load_saved_workspace_root() -> Option<PathBuf> {
+    load_workspace_root_from(&active_workspace_config_path())
+}
+
+/// Persists the chosen workspace root pointer to [`active_workspace_config_path`].
+pub fn save_workspace_root_pointer(root: &Path) -> Result<()> {
+    save_workspace_root_to(&active_workspace_config_path(), root)
+}
+
+/// Resolves the initial workspace root on startup: saved pointer if present,
+/// otherwise [`default_workspace_root`].
+pub fn resolve_initial_workspace_root() -> PathBuf {
+    load_saved_workspace_root().unwrap_or_else(default_workspace_root)
+}
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -25,7 +106,6 @@ pub struct WorkspaceRevisions {
     pub notes: u64,
     pub sticky_notes: u64,
     pub files: u64,
-    pub flashcards: u64,
     pub grades: u64,
     pub timetable: u64,
     pub pomodoro: u64,
@@ -40,7 +120,6 @@ impl WorkspaceRevisions {
             + self.notes
             + self.sticky_notes
             + self.files
-            + self.flashcards
             + self.grades
             + self.timetable
             + self.pomodoro
@@ -135,7 +214,6 @@ pub struct Workspace {
     pub notes_index: Vec<NoteIndexItem>,
     pub sticky_notes: Vec<StickyNote>,
     pub files: Vec<LibraryFile>,
-    pub flashcards: Vec<Flashcard>,
     pub grades: Vec<GradeSemester>,
     pub timetable: Vec<TimetableSlot>,
     pub pomodoro: PomodoroStats,
@@ -173,7 +251,6 @@ impl Workspace {
         let sticky_notes: Vec<StickyNote> =
             load_json_or_default(&app_data.join("sticky-notes.json"))?;
         let files: Vec<LibraryFile> = load_json_or_default(&app_data.join("files.json"))?;
-        let flashcards: Vec<Flashcard> = load_json_or_default(&app_data.join("flashcards.json"))?;
         let grades: Vec<GradeSemester> = load_json_or_default(&app_data.join("grades.json"))?;
         let timetable: Vec<TimetableSlot> =
             load_json_or_default(&app_data.join("timetable.json"))?;
@@ -187,7 +264,6 @@ impl Workspace {
             notes_index,
             sticky_notes,
             files,
-            flashcards,
             grades,
             timetable,
             pomodoro,
@@ -198,7 +274,6 @@ impl Workspace {
                 notes: 1,
                 sticky_notes: 1,
                 files: 1,
-                flashcards: 1,
                 grades: 1,
                 timetable: 1,
                 pomodoro: 1,
@@ -243,7 +318,6 @@ impl Workspace {
         self.save_tasks()?;
         self.save_notes_index()?;
         self.save_files()?;
-        self.save_flashcards()?;
         self.save_grades()?;
         self.save_settings()?;
 
@@ -289,13 +363,6 @@ impl Workspace {
 
     pub fn save_files(&self) -> Result<()> {
         atomic_write_json(&self.app_data_dir().join("files.json"), &self.files)
-    }
-
-    pub fn save_flashcards(&self) -> Result<()> {
-        atomic_write_json(
-            &self.app_data_dir().join("flashcards.json"),
-            &self.flashcards,
-        )
     }
 
     pub fn save_grades(&self) -> Result<()> {
@@ -496,70 +563,178 @@ impl Workspace {
         move_to_trash_if_inside(&src, &self.root, &self.trash_dir())
     }
 
-    /// Imports (copies or links) an external file into a subject's library subfolder.
+    /// Validates that `source_path` points to an existing readable regular file
+    /// and returns `(normalized_nfc_name, absolute_path_string)`.
+    pub fn validate_existing_file_path(source_path: &Path) -> Result<(String, String)> {
+        if !source_path.exists() {
+            return Err(CoreError::InvalidPath {
+                path: source_path.to_path_buf(),
+                reason: "tệp không tồn tại tại đường dẫn này".to_string(),
+            });
+        }
+        if !source_path.is_file() {
+            return Err(CoreError::InvalidPath {
+                path: source_path.to_path_buf(),
+                reason: "đường dẫn không phải là tệp hợp lệ".to_string(),
+            });
+        }
+        let _meta = fs::metadata(source_path)?;
+        let raw_file_name = source_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| CoreError::InvalidPath {
+                path: source_path.to_path_buf(),
+                reason: "tên tệp không hợp lệ".to_string(),
+            })?;
+        let file_name = normalize_nfc(raw_file_name);
+        let abs = if source_path.is_absolute() {
+            source_path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(source_path)
+        };
+        Ok((file_name, abs.to_string_lossy().to_string()))
+    }
+
+    fn safe_task_dir_component(task_id: &str) -> String {
+        let cleaned: String = task_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if cleaned.is_empty() {
+            "task".to_string()
+        } else {
+            cleaned
+        }
+    }
+
+    /// Directory inside `<workspace>/Tasks/attachments/<task_id>/` storing copied task attachments (`L03`).
+    pub fn task_attachments_dir(&self, task_id: &str) -> PathBuf {
+        self.root
+            .join("Tasks")
+            .join("attachments")
+            .join(Self::safe_task_dir_component(task_id))
+    }
+
+    /// Resolves a stored `TaskAttachment.file_path` (either workspace-relative copy or legacy absolute path).
+    pub fn resolve_task_attachment_path(&self, stored_path: &str) -> PathBuf {
+        let p = Path::new(stored_path);
+        if p.is_relative() {
+            self.root.join(p)
+        } else {
+            p.to_path_buf()
+        }
+    }
+
+    /// Creates a path-only [`TaskAttachment`] pointing directly to `source_path` without copying files.
+    pub fn make_path_only_task_attachment(source_path: &Path) -> Result<TaskAttachment> {
+        let (name, abs_str) = Self::validate_existing_file_path(source_path)?;
+        Ok(TaskAttachment {
+            id: new_id(),
+            name,
+            file_path: abs_str,
+            note: String::new(),
+            created_at: now_ms(),
+        })
+    }
+
+    /// Attaches a path-only file reference to an existing `Task` (legacy / direct API).
+    pub fn attach_file_path_to_task(
+        &mut self,
+        task_id: &str,
+        source_path: &Path,
+    ) -> Result<TaskAttachment> {
+        let (name, file_path) = Self::validate_existing_file_path(source_path)?;
+        let ts = now_ms();
+        let attachment = TaskAttachment {
+            id: new_id(),
+            name,
+            file_path,
+            note: String::new(),
+            created_at: ts,
+        };
+
+        let idx = self
+            .tasks
+            .iter()
+            .position(|t| t.id == task_id)
+            .ok_or_else(|| CoreError::NotFound {
+                kind: "Task",
+                id: task_id.to_string(),
+            })?;
+
+        self.tasks[idx].attachments.push(attachment.clone());
+        let prev_updated = self.tasks[idx].updated_at;
+        self.tasks[idx].updated_at = Some(ts);
+
+        if let Err(err) = self.save_tasks() {
+            self.tasks[idx].attachments.pop();
+            self.tasks[idx].updated_at = prev_updated;
+            return Err(err);
+        }
+
+        self.revisions.tasks = self.revisions.tasks.wrapping_add(1);
+        Ok(attachment)
+    }
+
+    /// Removes a path-only attachment link from a `Task` (never deletes the original file on disk).
+    pub fn remove_task_attachment(&mut self, task_id: &str, attachment_id: &str) -> Result<()> {
+        let idx = self
+            .tasks
+            .iter()
+            .position(|t| t.id == task_id)
+            .ok_or_else(|| CoreError::NotFound {
+                kind: "Task",
+                id: task_id.to_string(),
+            })?;
+
+        let before = self.tasks[idx].attachments.len();
+        self.tasks[idx].attachments.retain(|a| a.id != attachment_id);
+        if self.tasks[idx].attachments.len() == before {
+            return Err(CoreError::NotFound {
+                kind: "TaskAttachment",
+                id: attachment_id.to_string(),
+            });
+        }
+        self.tasks[idx].updated_at = Some(now_ms());
+        self.revisions.tasks = self.revisions.tasks.wrapping_add(1);
+        self.save_tasks()
+    }
+
+    /// Links an external file path into `files.json` (path-only; never copies physical files).
     pub fn import_file(
         &mut self,
         source_path: &Path,
         subject_id: Option<&str>,
         subfolder: &str,
-        copy_into_library: bool,
     ) -> Result<LibraryFile> {
-        if !source_path.exists() {
-            return Err(CoreError::InvalidPath {
-                path: source_path.to_path_buf(),
-                reason: "source file does not exist".to_string(),
-            });
-        }
-        let file_name = source_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| CoreError::InvalidPath {
-                path: source_path.to_path_buf(),
-                reason: "source path has no valid file name".to_string(),
-            })?
-            .to_string();
+        self.import_file_with_tags(source_path, subject_id, subfolder, Vec::new())
+    }
 
+    /// Links an external file path into `files.json` with optional tags (path-only; never copies files).
+    pub fn import_file_with_tags(
+        &mut self,
+        source_path: &Path,
+        subject_id: Option<&str>,
+        _subfolder: &str,
+        tags: Vec<String>,
+    ) -> Result<LibraryFile> {
+        let (file_name, abs_str) = Self::validate_existing_file_path(source_path)?;
         let ts = now_ms();
-        let source_str = source_path.to_string_lossy().to_string();
-
-        let relative_path = if copy_into_library {
-            let subject_slug = subject_id
-                .and_then(|sid| self.subjects.iter().find(|s| s.id == sid))
-                .map(|s| s.slug.clone())
-                .unwrap_or_else(|| "general".to_string());
-            let clean_sub = if subfolder.trim().is_empty() {
-                "01_Tai_lieu".to_string()
-            } else {
-                sanitize_relative_path(subfolder)?
-                    .to_string_lossy()
-                    .to_string()
-            };
-            let dest_dir = self.library_dir().join(&subject_slug).join(&clean_sub);
-            fs::create_dir_all(&dest_dir)?;
-
-            let dest_path = unique_destination_path(&dest_dir, &file_name);
-            fs::copy(source_path, &dest_path)?;
-
-            let final_name = dest_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&file_name);
-            format!("Library/{subject_slug}/{clean_sub}/{final_name}")
-        } else {
-            source_str.clone()
-        };
 
         let entry = LibraryFile {
             id: new_id(),
             name: file_name,
             subject_id: subject_id.map(ToOwned::to_owned),
-            relative_path: relative_path.clone(),
-            original_path: Some(if copy_into_library {
-                relative_path
-            } else {
-                source_str
-            }),
-            tags: Vec::new(),
+            relative_path: abs_str.clone(),
+            original_path: Some(abs_str),
+            tags,
             status: "chua-xem".to_string(),
             note: String::new(),
             created_at: ts,
@@ -568,13 +743,15 @@ impl Workspace {
         };
 
         self.files.push(entry.clone());
+        if let Err(err) = self.save_files() {
+            self.files.pop();
+            return Err(err);
+        }
         self.revisions.files = self.revisions.files.wrapping_add(1);
-        self.save_files()?;
         Ok(entry)
     }
 
-    /// Removes a `LibraryFile` from `files.json` and, if stored inside the workspace,
-    /// moves the physical file to `Trash/`. External linked files are never deleted.
+    /// Removes a `LibraryFile` link from `files.json` without touching or deleting the physical file.
     pub fn move_file_to_trash(&mut self, file_id: &str) -> Result<Option<PathBuf>> {
         let idx = self
             .files
@@ -584,12 +761,10 @@ impl Workspace {
                 kind: "LibraryFile",
                 id: file_id.to_string(),
             })?;
-        let removed = self.files.remove(idx);
+        self.files.remove(idx);
         self.revisions.files = self.revisions.files.wrapping_add(1);
         self.save_files()?;
-
-        let path = self.resolve_stored_path(&removed.relative_path)?;
-        move_to_trash_if_inside(&path, &self.root, &self.trash_dir())
+        Ok(None)
     }
 
     /// Clears all cached files inside `<root>/Cache/audio/` and returns total bytes removed.

@@ -5,13 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use corgi_core::{
     calculate_cumulative_gpa, calculate_semester_gpa, calculate_subject_average, create_backup,
-    detect_q2_promotion_suggestions, due_card_indices, due_cards, list_backups,
-    move_task_to_quadrant_number, partition_task_indices, partition_tasks, preview_intervals,
-    promote_tasks_to_q1, restore_backup, review_card, score_10_to_4, score_10_to_letter,
-    summarize_due, EisenhowerQuadrant, Flashcard, FsrsStateKind, GradeItem, GradeSemester,
-    PomodoroSession, PomodoroSessionKind, ReviewRating, SrsAlgorithm, StickyNote, SubjectGrades,
-    Task, TaskFilter, ThemeMode, TimetableSlot, Workspace, DEFAULT_URGENCY_THRESHOLD_MS,
-    MS_PER_DAY, STANDARD_LIBRARY_SUBFOLDERS,
+    detect_q2_promotion_suggestions, list_backups, move_task_to_quadrant_number,
+    partition_task_indices, partition_tasks, promote_tasks_to_q1, restore_backup, score_10_to_4,
+    score_10_to_letter, EisenhowerQuadrant, GradeItem, GradeSemester, PomodoroSession,
+    PomodoroSessionKind, StickyNote, SubjectGrades, Task, TaskFilter, ThemeMode, TimetableSlot,
+    Workspace, DEFAULT_URGENCY_THRESHOLD_MS, STANDARD_LIBRARY_SUBFOLDERS,
 };
 use serde_json::{json, Value};
 
@@ -264,7 +262,6 @@ fn inject_unknown_json_fields(app_data_dir: &Path) {
         ("tasks.json", "customTaskPriorityTag", json!("critical-exam")),
         ("notes-index.json", "customWordCount", json!(420)),
         ("files.json", "customChecksumSha256", json!("deadbeefcafe1234")),
-        ("flashcards.json", "customAudioHint", json!("hint_httt_01.mp3")),
         ("grades.json", "customAcademicYear", json!("2025-2026")),
     ];
 
@@ -344,13 +341,9 @@ fn e2e_full_corgi_study_workflow_backup_restore_and_immutability() {
     assert!(existing_subj_note.contains("méo con"));
 
     assert_eq!(ws_initial.files.len(), 2);
-    assert_eq!(ws_initial.flashcards.len(), 1);
-    assert_eq!(ws_initial.flashcards[0].interval, 1);
-    assert!((ws_initial.flashcards[0].ease_factor - 1.96).abs() < 1e-6);
     assert_eq!(ws_initial.grades.len(), 1);
     assert_eq!(ws_initial.grades[0].name, "Học kỳ 2");
     assert_eq!(ws_initial.settings.theme, ThemeMode::Auto);
-    assert_eq!(ws_initial.settings.srs_algorithm, SrsAlgorithm::Sm2);
     assert_eq!(ws_initial.settings.audio_presets.ambient.len(), 4);
 
     // Inject unknown extra JSON fields across all 7 AppData/*.json files and reload
@@ -388,25 +381,25 @@ fn e2e_full_corgi_study_workflow_backup_restore_and_immutability() {
         );
     }
 
-    // Import an external study document into `01_Tai_lieu` and move another temp file to Trash
+    // Link external study documents (path-only; never copies or deletes physical files)
     let ext_dir = TempWorkspaceDir::new("ext_files").expect("ext dir");
     let lecture_pdf = ext_dir.path().join("Bai_giang_AI_Chuong_1.pdf");
     fs::write(&lecture_pdf, b"%PDF-1.7 AI Lecture Notes").expect("write lecture pdf");
     let imported_pdf = ws
-        .import_file(&lecture_pdf, Some(&ai_subject.id), "01_Tai_lieu", true)
-        .expect("import pdf into Library");
-    assert!(ws_root.join(&imported_pdf.relative_path).is_file());
+        .import_file(&lecture_pdf, Some(&ai_subject.id), "01_Tai_lieu")
+        .expect("link pdf into files.json");
+    assert_eq!(imported_pdf.relative_path, lecture_pdf.to_string_lossy());
 
     let draft_doc = ext_dir.path().join("Ban_nhap_de_cuong.txt");
     fs::write(&draft_doc, b"ban nhap tam thoi").expect("write draft");
     let imported_draft = ws
-        .import_file(&draft_doc, Some(&ai_subject.id), "99_Khac", true)
-        .expect("import draft");
-    let trashed_path = ws
+        .import_file(&draft_doc, Some(&ai_subject.id), "99_Khac")
+        .expect("link draft");
+    let removed_link = ws
         .move_file_to_trash(&imported_draft.id)
-        .expect("move draft to trash")
-        .expect("should move internal file to Trash/");
-    assert!(trashed_path.is_file());
+        .expect("unlink draft from files.json");
+    assert!(removed_link.is_none());
+    assert!(draft_doc.is_file(), "original file on disk must never be deleted");
 
     // -------------------------------------------------------------------------
     // 3. Eisenhower tasks: Q1–Q4 creation, quadrant moves, auto-urgency Q2->Q1, completed sort
@@ -539,108 +532,17 @@ fn e2e_full_corgi_study_workflow_backup_restore_and_immutability() {
     );
 
     // -------------------------------------------------------------------------
-    // 5. Flashcards review in BOTH SM-2 and FSRS modes
+    // 5. Task path-only attachments + LMS URL
     // -------------------------------------------------------------------------
-    let review_t0 = 1_790_000_000_000i64;
-
-    // Review existing legacy card (#0) in SM-2 mode across multiple steps
-    assert!(due_cards(&ws.flashcards, review_t0)
-        .iter()
-        .any(|c| c.id == ws.flashcards[0].id));
-    let sm2_preview = preview_intervals(&ws.flashcards[0], SrsAlgorithm::Sm2, review_t0);
-    assert_eq!(sm2_preview[0], 1); // Again -> 1 day
-    assert!(sm2_preview[3] >= sm2_preview[2]); // Easy >= Good
-
-    let sm2_step1 = review_card(
-        &mut ws.flashcards[0],
-        ReviewRating::Good,
-        SrsAlgorithm::Sm2,
-        review_t0,
-    );
-    assert_eq!(sm2_step1.interval_days, 1);
-    assert_eq!(sm2_step1.repetitions, 1);
-
-    let review_t1 = review_t0 + MS_PER_DAY;
-    let sm2_step2 = review_card(
-        &mut ws.flashcards[0],
-        ReviewRating::Easy,
-        SrsAlgorithm::Sm2,
-        review_t1,
-    );
-    assert_eq!(sm2_step2.interval_days, 8);
-    assert_eq!(sm2_step2.repetitions, 2);
-    assert!(ws.flashcards[0].ease_factor >= 1.3);
-
-    // Add two new flashcards for AI subject and review in FSRS mode (Good -> Easy -> Again)
-    ws.settings.srs_algorithm = SrsAlgorithm::Fsrs;
-    let mut fsrs_card_a = Flashcard::new(
-        "Overfitting là gì?",
-        Some("Mô hình khớp quá sát dữ liệu huấn luyện nhưng tổng quát hóa kém.".to_string()),
-        Some("Chương 2 AI".to_string()),
-    );
-    fsrs_card_a.subject_id = Some(ai_subject.id.clone());
-    fsrs_card_a.deck = Some("AI Cơ bản".to_string());
-    fsrs_card_a.next_review_date = review_t0 - 1_000;
-
-    let mut fsrs_card_b = Flashcard::new(
-        "Hàm kích hoạt ReLU có công thức nào?",
-        Some("f(x) = max(0, x)".to_string()),
-        None,
-    );
-    fsrs_card_b.subject_id = Some(ai_subject.id.clone());
-    fsrs_card_b.deck = Some("AI Cơ bản".to_string());
-    fsrs_card_b.next_review_date = review_t0 - 500;
-
-    let fsrs_preview = preview_intervals(&fsrs_card_a, SrsAlgorithm::Fsrs, review_t0);
-    assert_eq!(fsrs_preview[0], 1);
-    assert!(fsrs_preview[3] > fsrs_preview[1]);
-
-    let fsrs_out_1 = review_card(
-        &mut fsrs_card_a,
-        ReviewRating::Good,
-        SrsAlgorithm::Fsrs,
-        review_t0,
-    );
-    assert!(fsrs_out_1.interval_days >= 2);
-    assert_eq!(
-        fsrs_card_a.fsrs_state.as_ref().unwrap().state,
-        FsrsStateKind::Review
-    );
-
-    let fsrs_t2 = review_t0 + i64::from(fsrs_out_1.interval_days) * MS_PER_DAY;
-    let fsrs_out_2 = review_card(
-        &mut fsrs_card_a,
-        ReviewRating::Easy,
-        SrsAlgorithm::Fsrs,
-        fsrs_t2,
-    );
-    assert!(fsrs_out_2.interval_days > fsrs_out_1.interval_days);
-
-    // Lapse with `Again` transitions FSRS card into Relearning with interval 1 day
-    let fsrs_t3 = fsrs_t2 + i64::from(fsrs_out_2.interval_days) * MS_PER_DAY;
-    let fsrs_out_3 = review_card(
-        &mut fsrs_card_a,
-        ReviewRating::Again,
-        SrsAlgorithm::Fsrs,
-        fsrs_t3,
-    );
-    assert_eq!(fsrs_out_3.interval_days, 1);
-    assert_eq!(fsrs_out_3.repetitions, 0);
-    assert_eq!(
-        fsrs_card_a.fsrs_state.as_ref().unwrap().state,
-        FsrsStateKind::Relearning
-    );
-    assert_eq!(fsrs_card_a.fsrs_state.as_ref().unwrap().lapses, 1);
-
-    // Keep `fsrs_card_b` due at `review_t0` to verify `summarize_due` & `due_card_indices`
-    ws.flashcards.push(fsrs_card_a);
-    ws.flashcards.push(fsrs_card_b);
-    let due_summary = summarize_due(&ws.flashcards, review_t0);
-    assert_eq!(due_summary.total, 3);
-    assert_eq!(due_summary.due_now, 1);
-    assert_eq!(due_summary.new_cards, 1);
-    assert_eq!(due_card_indices(&ws.flashcards, review_t0), vec![2]);
-    ws.save_flashcards().expect("save flashcards");
+    let att = ws
+        .attach_file_path_to_task(&q1_sooner_id, &lecture_pdf)
+        .expect("attach path-only pdf to task");
+    assert_eq!(att.file_path, lecture_pdf.to_string_lossy());
+    if let Some(t) = ws.tasks.iter_mut().find(|t| t.id == q1_sooner_id) {
+        t.lms_url = Some("https://lms.example.edu.vn/lab-ai".to_string());
+        t.attachments[0].note = "Xem phần phụ lục 2".to_string();
+    }
+    ws.save_tasks().expect("save tasks with attachments");
 
     // -------------------------------------------------------------------------
     // 6. GPA: subject average, semester GPA, and cumulative GPA (scale 10 & scale 4)
@@ -848,13 +750,12 @@ fn e2e_full_corgi_study_workflow_backup_restore_and_immutability() {
     assert_eq!(restored.notes_index, ws.notes_index);
     assert_eq!(restored.sticky_notes, ws.sticky_notes);
     assert_eq!(restored.files, ws.files);
-    assert_eq!(restored.flashcards, ws.flashcards);
     assert_eq!(restored.grades, ws.grades);
     assert_eq!(restored.timetable, ws.timetable);
     assert_eq!(restored.pomodoro, ws.pomodoro);
     assert_eq!(restored.settings, ws.settings);
 
-    // Verify all 7 standard subfolders & imported library file & trashed file exist in restored dir
+    // Verify all 7 standard subfolders exist in restored dir and linked path persisted
     for subfolder in STANDARD_LIBRARY_SUBFOLDERS {
         assert!(tmp_restored
             .path()
@@ -863,11 +764,10 @@ fn e2e_full_corgi_study_workflow_backup_restore_and_immutability() {
             .join(subfolder)
             .is_dir());
     }
-    assert!(tmp_restored.path().join(&imported_pdf.relative_path).is_file());
-    assert!(fs::read_dir(tmp_restored.path().join("Trash"))
-        .expect("read restored Trash")
-        .count()
-        >= 1);
+    assert!(restored
+        .files
+        .iter()
+        .any(|f| f.id == imported_pdf.id && f.relative_path == lecture_pdf.to_string_lossy()));
 
     // Verify Markdown note bodies survived backup + restore identically
     let restored_daily = restored
@@ -907,10 +807,6 @@ fn e2e_full_corgi_study_workflow_backup_restore_and_immutability() {
     assert_eq!(
         restored.files[0].extra.get("customChecksumSha256"),
         Some(&json!("deadbeefcafe1234"))
-    );
-    assert_eq!(
-        restored.flashcards[0].extra.get("customAudioHint"),
-        Some(&json!("hint_httt_01.mp3"))
     );
     assert_eq!(
         restored.grades[0].extra.get("customAcademicYear"),

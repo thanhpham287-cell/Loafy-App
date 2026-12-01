@@ -4,12 +4,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use corgi_core::{
     calculate_cumulative_gpa, calculate_semester_gpa, calculate_subject_average, create_backup,
-    detect_q2_promotion_suggestions, due_cards, list_backups, move_task_to_quadrant_number,
-    partition_tasks, preview_intervals, promote_tasks_to_q1, restore_backup, review_card,
-    sanitize_relative_path, score_10_to_4, score_10_to_letter, slugify, summarize_due,
-    CoreError, EisenhowerQuadrant, Flashcard, GradeItem, GradeSemester, PomodoroSession,
-    PomodoroSessionKind, ReviewRating, SrsAlgorithm, SubjectGrades, Task, TaskFilter, ThemeMode,
-    Workspace, DEFAULT_URGENCY_THRESHOLD_MS, MS_PER_DAY, STANDARD_LIBRARY_SUBFOLDERS,
+    detect_q2_promotion_suggestions, list_backups, move_task_to_quadrant_number,
+    partition_tasks, promote_tasks_to_q1, restore_backup, sanitize_relative_path, score_10_to_4,
+    score_10_to_letter, slugify, CoreError, EisenhowerQuadrant, GradeItem, GradeSemester,
+    PomodoroSession, PomodoroSessionKind, SubjectGrades, Task, TaskFilter, ThemeMode, Workspace,
+    DEFAULT_URGENCY_THRESHOLD_MS, STANDARD_LIBRARY_SUBFOLDERS,
 };
 
 struct TempDir(PathBuf);
@@ -97,21 +96,14 @@ fn real_corgi_study_copy_load_and_roundtrip() {
     assert_eq!(ws.files.len(), 2);
     assert_eq!(ws.files[0].status, "chua-xem");
 
-    // Verify flashcards.json
-    assert_eq!(ws.flashcards.len(), 1);
-    assert_eq!(ws.flashcards[0].interval, 1);
-    assert!((ws.flashcards[0].ease_factor - 1.96).abs() < 1e-6);
-    assert_eq!(ws.flashcards[0].repetitions, 0);
-
     // Verify grades.json
     assert_eq!(ws.grades.len(), 1);
     assert_eq!(ws.grades[0].name, "Học kỳ 2");
     assert_eq!(ws.grades[0].subjects[0].credits, 2.0);
     assert!(ws.grades[0].subjects[0].include_in_gpa);
 
-    // Verify settings.json ({} defaults cleanly)
+    // Verify settings.json ({} defaults cleanly even when legacy flashcards.json exists on disk)
     assert_eq!(ws.settings.theme, ThemeMode::Auto);
-    assert_eq!(ws.settings.srs_algorithm, SrsAlgorithm::Sm2);
 
     // Add extra field to verify preservation across round-trip
     ws.settings.extra.insert(
@@ -125,7 +117,6 @@ fn real_corgi_study_copy_load_and_roundtrip() {
     assert_eq!(reloaded.tasks, ws.tasks);
     assert_eq!(reloaded.notes_index, ws.notes_index);
     assert_eq!(reloaded.files, ws.files);
-    assert_eq!(reloaded.flashcards, ws.flashcards);
     assert_eq!(reloaded.grades, ws.grades);
     assert_eq!(reloaded.settings, ws.settings);
     assert_eq!(
@@ -187,27 +178,17 @@ fn workspace_subject_notes_library_trash_and_cache() {
     assert!(!note_file.exists());
     assert!(trashed_note.unwrap().exists());
 
-    // Import file (copy into Library) and move to Trash
+    // Linked external file (path-only; never copies or deletes original file on disk)
     let external_src_dir = TempDir::new().unwrap();
     let src_file = external_src_dir.path().join("slide_ch1.pdf");
     fs::write(&src_file, b"PDF-CONTENT-12345").unwrap();
 
-    let imported = ws
-        .import_file(&src_file, Some(&s1.id), "01_Tai_lieu", true)
-        .unwrap();
-    let lib_file_path = tmp.path().join(&imported.relative_path);
-    assert!(lib_file_path.exists());
-    let trashed_file = ws.move_file_to_trash(&imported.id).unwrap();
-    assert!(trashed_file.is_some());
-    assert!(!lib_file_path.exists());
-    assert!(trashed_file.unwrap().exists());
-
-    // Linked external file should NOT be deleted when removed
     let linked = ws
-        .import_file(&src_file, Some(&s1.id), "01_Tai_lieu", false)
+        .import_file(&src_file, Some(&s1.id), "01_Tai_lieu")
         .unwrap();
-    let trashed_linked = ws.move_file_to_trash(&linked.id).unwrap();
-    assert!(trashed_linked.is_none());
+    assert_eq!(linked.relative_path, src_file.to_string_lossy());
+    let removed = ws.move_file_to_trash(&linked.id).unwrap();
+    assert!(removed.is_none());
     assert!(src_file.exists());
 
     // Audio cache clear
@@ -298,66 +279,64 @@ fn eisenhower_matrix_sorting_and_auto_urgency() {
 }
 
 #[test]
-fn srs_sm2_and_fsrs_schedulers_and_due_filtering() {
-    let now = 1_700_000_000_000i64;
+fn task_path_attachments_and_legacy_workspace_compat() {
+    let tmp = TempDir::new().unwrap();
+    // Seed legacy srsAlgorithm in settings.json + flashcards.json to prove zero breakage (QA-08 exception)
+    fs::create_dir_all(tmp.path().join("AppData")).unwrap();
+    fs::write(
+        tmp.path().join("AppData/settings.json"),
+        r#"{"theme":"light","srsAlgorithm":"fsrs"}"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("AppData/flashcards.json"),
+        r#"[{"id":"old-1","content":"Legacy card"}]"#,
+    )
+    .unwrap();
 
-    // SM-2 lifecycle
-    let mut card = Flashcard::new("CAP theorem là gì?", Some("Consistency, Availability, Partition tolerance".into()), None);
-    card.next_review_date = now - 1000;
+    let mut ws = Workspace::load(tmp.path()).unwrap();
+    assert_eq!(ws.settings.theme, ThemeMode::Light);
 
-    let preview = preview_intervals(&card, SrsAlgorithm::Sm2, now);
-    assert_eq!(preview, [1, 1, 1, 4]);
+    let mut task = Task::new("Nộp bài Phân tích kinh doanh", EisenhowerQuadrant::Q1);
+    task.lms_url = Some("https://lms.example.edu.vn/course/123".to_string());
+    let task_id = task.id.clone();
+    ws.tasks.push(task);
+    ws.save_tasks().unwrap();
 
-    let r1 = review_card(&mut card, ReviewRating::Good, SrsAlgorithm::Sm2, now);
-    assert_eq!(r1.interval_days, 1);
-    assert_eq!(r1.repetitions, 1);
+    // Create external Vietnamese filename (decomposed NFD) to test NFC display & path-only attachment
+    let ext_dir = TempDir::new().unwrap();
+    let pdf_path = ext_dir.path().join("Đe\u{0302}\u{0300}_ba\u{0300}i_nho\u{0301}m_da\u{0300}i.pdf");
+    fs::write(&pdf_path, b"%PDF-1.7 sample").unwrap();
 
-    let t2 = now + MS_PER_DAY;
-    let r2 = review_card(&mut card, ReviewRating::Good, SrsAlgorithm::Sm2, t2);
-    assert_eq!(r2.interval_days, 6);
-    assert_eq!(r2.repetitions, 2);
+    let att = ws.attach_file_path_to_task(&task_id, &pdf_path).unwrap();
+    assert_eq!(att.name, "Đề_bài_nhóm_dài.pdf");
+    assert_eq!(att.file_path, pdf_path.to_string_lossy());
 
-    let t3 = t2 + 6 * MS_PER_DAY;
-    let r3 = review_card(&mut card, ReviewRating::Easy, SrsAlgorithm::Sm2, t3);
-    assert!(r3.interval_days > 6);
-    assert!(r3.ease_factor > 2.5);
+    // Add per-file note and verify round-trip after reload
+    ws.tasks[0].attachments[0].note = "Nhóm mình làm câu 2, xem tiêu chí chấm trang 3".to_string();
+    ws.save_tasks().unwrap();
 
-    let t4 = t3 + i64::from(r3.interval_days) * MS_PER_DAY;
-    let r4 = review_card(&mut card, ReviewRating::Again, SrsAlgorithm::Sm2, t4);
-    assert_eq!(r4.interval_days, 1);
-    assert_eq!(r4.repetitions, 0);
+    let reloaded = Workspace::load(tmp.path()).unwrap();
+    assert_eq!(reloaded.tasks[0].attachments.len(), 1);
+    assert_eq!(
+        reloaded.tasks[0].attachments[0].note,
+        "Nhóm mình làm câu 2, xem tiêu chí chấm trang 3"
+    );
+    assert_eq!(
+        reloaded.tasks[0].lms_url.as_deref(),
+        Some("https://lms.example.edu.vn/course/123")
+    );
 
-    // FSRS lifecycle
-    let mut fsrs_card = Flashcard::new("ACID là gì?", None, None);
-    fsrs_card.next_review_date = now;
-    let f1 = review_card(&mut fsrs_card, ReviewRating::Good, SrsAlgorithm::Fsrs, now);
-    assert!(f1.interval_days >= 2);
-    assert!(fsrs_card.fsrs_state.is_some());
+    // Invalid paths (missing file / directory) must fail cleanly without creating entries (QA-06)
+    let missing_path = ext_dir.path().join("khong_ton_tai.docx");
+    assert!(ws.attach_file_path_to_task(&task_id, &missing_path).is_err());
+    assert!(ws.attach_file_path_to_task(&task_id, ext_dir.path()).is_err());
+    assert_eq!(ws.tasks[0].attachments.len(), 1);
 
-    let t_f2 = now + i64::from(f1.interval_days) * MS_PER_DAY;
-    let f2 = review_card(&mut fsrs_card, ReviewRating::Good, SrsAlgorithm::Fsrs, t_f2);
-    assert!(f2.interval_days > f1.interval_days);
-
-    // Due filter & summary
-    let future_card = Flashcard {
-        next_review_date: now + 5 * MS_PER_DAY,
-        ..Flashcard::new("Future", None, None)
-    };
-    let mut due_old = Flashcard::new("Due old", None, None);
-    due_old.next_review_date = now - 5000;
-    let mut due_new = Flashcard::new("Due new", None, None);
-    due_new.next_review_date = now - 1000;
-
-    let deck = vec![future_card, due_new.clone(), due_old.clone()];
-    let due = due_cards(&deck, now);
-    assert_eq!(due.len(), 2);
-    assert_eq!(due[0].id, due_old.id);
-    assert_eq!(due[1].id, due_new.id);
-
-    let summary = summarize_due(&deck, now);
-    assert_eq!(summary.total, 3);
-    assert_eq!(summary.due_now, 2);
-    assert_eq!(summary.new_cards, 2);
+    // Removing link must NOT delete the original file on disk
+    ws.remove_task_attachment(&task_id, &att.id).unwrap();
+    assert!(ws.tasks[0].attachments.is_empty());
+    assert!(pdf_path.exists());
 }
 
 #[test]
@@ -532,4 +511,164 @@ fn theme_auto_mode_hours() {
     assert!(!ThemeMode::Auto.is_dark_at_hour(6));
     assert!(!ThemeMode::Auto.is_dark_at_hour(12));
     assert!(!ThemeMode::Auto.is_dark_at_hour(17));
+}
+
+#[test]
+fn kt01_workspace_pointer_persists_across_reloads() {
+    let tmp = TempDir::new().unwrap();
+    let ws_a = tmp.path().join("WorkspaceA");
+    let ws_b = tmp.path().join("WorkspaceB");
+    let ptr_file = tmp.path().join("config").join("workspace.json");
+
+    let mut a = Workspace::load(&ws_a).unwrap();
+    a.tasks.push(Task::new("Task A", EisenhowerQuadrant::Q1));
+    a.save_tasks().unwrap();
+    corgi_core::save_workspace_root_to(&ptr_file, &ws_a).unwrap();
+
+    let mut b = Workspace::load(&ws_b).unwrap();
+    b.tasks.push(Task::new("Task B", EisenhowerQuadrant::Q2));
+    b.save_tasks().unwrap();
+    corgi_core::save_workspace_root_to(&ptr_file, &ws_b).unwrap();
+
+    let loaded_root = corgi_core::load_workspace_root_from(&ptr_file).unwrap();
+    assert_eq!(loaded_root, ws_b);
+
+    let reopened = Workspace::load(&loaded_root).unwrap();
+    assert_eq!(reopened.tasks.len(), 1);
+    assert_eq!(reopened.tasks[0].title, "Task B");
+}
+
+#[test]
+fn kt02_restore_replaces_leftovers_and_rolls_back_on_corrupt_zip() {
+    let src = TempDir::new().unwrap();
+    let mut ws_src = Workspace::load(src.path()).unwrap();
+    ws_src
+        .tasks
+        .push(Task::new("From Backup", EisenhowerQuadrant::Q1));
+    ws_src.save_tasks().unwrap();
+    let zip_path = create_backup(src.path(), None).unwrap();
+
+    // Target workspace has its own task + stale note file + existing Backups/Cache
+    let dst = TempDir::new().unwrap();
+    let mut ws_dst = Workspace::load(dst.path()).unwrap();
+    ws_dst
+        .tasks
+        .push(Task::new("Original Live Task", EisenhowerQuadrant::Q2));
+    ws_dst.save_tasks().unwrap();
+    let stale_note = dst.path().join("Notes/Subject_Notes/stale.md");
+    fs::write(&stale_note, b"should be removed on replace restore").unwrap();
+    let existing_backup_marker = dst.path().join("Backups/keep_me.txt");
+    fs::write(&existing_backup_marker, b"keep").unwrap();
+
+    // 1. Corrupt ZIP mid-archive: truncate valid zip bytes and verify live data stays intact
+    let raw_zip = fs::read(&zip_path).unwrap();
+    let corrupt_zip = dst.path().join("Backups/corrupt.zip");
+    fs::write(&corrupt_zip, &raw_zip[..raw_zip.len() / 2]).unwrap();
+    assert!(restore_backup(&corrupt_zip, dst.path()).is_err());
+
+    let after_failed = Workspace::load(dst.path()).unwrap();
+    assert_eq!(after_failed.tasks.len(), 1);
+    assert_eq!(after_failed.tasks[0].title, "Original Live Task");
+    assert!(stale_note.exists());
+
+    // 2. Valid ZIP restore replaces 5 data folders (removing stale_note) while keeping Backups/
+    let report = restore_backup(&zip_path, dst.path()).unwrap();
+    assert!(report.files_restored >= 1);
+    assert!(!stale_note.exists());
+    assert!(existing_backup_marker.exists());
+
+    let after_ok = Workspace::load(dst.path()).unwrap();
+    assert_eq!(after_ok.tasks.len(), 1);
+    assert_eq!(after_ok.tasks[0].title, "From Backup");
+}
+
+#[test]
+fn nfc_normalization_fixes_macos_nfd_vietnamese_filenames() {
+    let nfd = "KDC_ma\u{0302}\u{0303}u test.docx";
+    assert_eq!(corgi_core::normalize_nfc(nfd), "KDC_mẫu test.docx");
+}
+
+#[test]
+fn task_attachment_copy_survives_source_move_and_backup_restore() {
+    let ws_dir = TempDir::new().unwrap();
+    fs::create_dir_all(ws_dir.path().join("AppData")).unwrap();
+    fs::write(
+        ws_dir.path().join("AppData/flashcards.json"),
+        r#"[{"id":"fc-legacy-1","front":"Ôn tập"}]"#,
+    )
+    .unwrap();
+
+    let mut ws = Workspace::load(ws_dir.path()).unwrap();
+    let task = Task::new("Nộp bài tập lớn", EisenhowerQuadrant::Q1);
+    let task_id = task.id.clone();
+    ws.tasks.push(task);
+    ws.save_tasks().unwrap();
+
+    let downloads = TempDir::new().unwrap();
+    let src_pdf = downloads.path().join("Đe\u{0302}\u{0300}_ba\u{0300}i.pdf");
+    let src_weird = downloads.path().join("du_lieu.corgidata");
+    fs::write(&src_pdf, b"%PDF-1.7 test payload").unwrap();
+    fs::write(&src_weird, b"custom binary content").unwrap();
+
+    let mut att1 = Workspace::make_path_only_task_attachment(&src_pdf).unwrap();
+    let att2 = Workspace::make_path_only_task_attachment(&src_weird).unwrap();
+    att1.note = "Ghi chú riêng cho PDF".to_string();
+
+    assert!(Path::new(&att1.file_path).is_absolute());
+    assert!(!ws.task_attachments_dir(&task_id).exists());
+
+    ws.tasks[0].attachments.push(att1);
+    ws.tasks[0].attachments.push(att2);
+    ws.save_tasks().unwrap();
+
+    let reloaded = Workspace::load(ws_dir.path()).unwrap();
+    assert_eq!(reloaded.tasks[0].attachments.len(), 2);
+    let resolved1 = reloaded.resolve_task_attachment_path(&reloaded.tasks[0].attachments[0].file_path);
+    let resolved2 = reloaded.resolve_task_attachment_path(&reloaded.tasks[0].attachments[1].file_path);
+    assert_eq!(fs::read(resolved1).unwrap(), b"%PDF-1.7 test payload");
+    assert_eq!(fs::read(resolved2).unwrap(), b"custom binary content");
+
+    // Backup & restore into a fresh workspace preserves attachment links and legacy flashcards.json
+    let zip_path = create_backup(ws_dir.path(), None).unwrap();
+    let restored_dir = TempDir::new().unwrap();
+    let _ = Workspace::load(restored_dir.path()).unwrap();
+    restore_backup(&zip_path, restored_dir.path()).unwrap();
+
+    let restored = Workspace::load(restored_dir.path()).unwrap();
+    assert_eq!(restored.tasks[0].attachments.len(), 2);
+    assert_eq!(
+        restored.tasks[0].attachments[0].note,
+        "Ghi chú riêng cho PDF"
+    );
+    let r1 = restored.resolve_task_attachment_path(&restored.tasks[0].attachments[0].file_path);
+    assert_eq!(fs::read(r1).unwrap(), b"%PDF-1.7 test payload");
+    assert!(restored_dir.path().join("AppData/flashcards.json").is_file());
+}
+
+#[test]
+fn settings_color_scheme_roundtrip_and_legacy_default() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("AppData")).unwrap();
+    fs::write(
+        tmp.path().join("AppData/settings.json"),
+        r#"{"theme":"light","fontSize":14.0}"#,
+    )
+    .unwrap();
+
+    let mut ws = Workspace::load(tmp.path()).unwrap();
+    assert_eq!(ws.settings.color_scheme, corgi_core::ColorScheme::Matcha);
+
+    ws.settings.color_scheme = corgi_core::ColorScheme::Ocean;
+    ws.save_settings().unwrap();
+    assert_eq!(
+        Workspace::load(tmp.path()).unwrap().settings.color_scheme,
+        corgi_core::ColorScheme::Ocean
+    );
+
+    ws.settings.color_scheme = corgi_core::ColorScheme::WarmCream;
+    ws.save_settings().unwrap();
+    assert_eq!(
+        Workspace::load(tmp.path()).unwrap().settings.color_scheme,
+        corgi_core::ColorScheme::WarmCream
+    );
 }

@@ -7,16 +7,25 @@ pub mod palette;
 pub mod theme;
 pub mod widgets;
 
-pub use metrics::{UiExt, UiMetrics};
-pub use palette::{with_alpha, Palette, ResolvedTheme, ThemeMode};
+pub use metrics::{
+    font_icon, font_semibold, font_serif, icon_family, semibold_family, serif_family, UiExt,
+    UiMetrics,
+};
+pub use palette::{
+    blend_opaque, contrast_ratio, ensure_contrast, relative_luminance, with_alpha, ColorScheme,
+    CraftCardTone, Palette, ResolvedTheme, ThemeMode,
+};
 pub use theme::{
-    apply_palette_to_style, apply_theme, install_fonts, install_fonts_and_theme, MONO_FONT_BYTES,
-    SANS_FONT_BYTES,
+    apply_palette_to_style, apply_theme, apply_theme_with_scheme, install_fonts,
+    install_fonts_and_theme, install_fonts_and_theme_with_scheme, ICON_FAMILY_NAME,
+    MONO_FONT_BYTES, SANS_FONT_BYTES, SANS_SEMIBOLD_BYTES, SEMIBOLD_FAMILY_NAME,
+    SERIF_FAMILY_NAME, SERIF_SEMIBOLD_BYTES,
 };
 pub use widgets::{
-    days_in_month, render_markdown, Badge, BadgeTone, Card, DateBadge, MarkdownViewer,
-    MiniCalendar, Modal, ProgressRing, QuadrantBadge, StatCard, Tag, TagResponse, ToastItem,
-    ToastKind, ToastManager, WeekStrip,
+    days_in_month, render_markdown, ActionButton, Badge, BadgeTone, ButtonSize, ButtonVariant,
+    Card, DateBadge, MarkdownViewer, MiniCalendar, Modal, ProgressRing, QuadrantBadge,
+    SegmentedControl, SegmentedOption, SegmentedSize, StatCard, Switch, Tag, TagResponse,
+    ToastItem, ToastKind, ToastManager, WeekStrip,
 };
 
 #[cfg(test)]
@@ -72,6 +81,67 @@ mod tests {
     }
 
     #[test]
+    fn icon_font_family_persists_across_font_scales() {
+        let ctx = Context::default();
+        install_fonts_and_theme_with_scheme(&ctx, ThemeMode::Light, ColorScheme::Matcha, 1.0);
+
+        // Simulate in-session scaling 100% -> 115% -> 140% and switching color schemes
+        for (mode, scheme, scale) in [
+            (ThemeMode::Light, ColorScheme::Matcha, 1.0),
+            (ThemeMode::Light, ColorScheme::Matcha, 1.15),
+            (ThemeMode::Dark, ColorScheme::Ocean, 1.40),
+            (ThemeMode::Light, ColorScheme::WarmCream, 0.85),
+        ] {
+            apply_theme_with_scheme(&ctx, mode, scheme, scale);
+            run_frame(&ctx, RawInput::default(), |_ctx, ui| {
+                let _ = ui.add(
+                    ActionButton::primary("Bắt đầu")
+                        .icon(icons::PLAY)
+                        .size(ButtonSize::Small),
+                );
+                let _ = icons::icon_button(ui, icons::EDIT, "Sửa");
+            });
+
+            ctx.fonts(|f| {
+                let locked = f.lock();
+                let defs = locked.fonts.definitions();
+                let icon_fam = defs
+                    .families
+                    .get(&icon_family())
+                    .expect("icon family registered");
+                assert_eq!(
+                    icon_fam.first().map(String::as_str),
+                    Some(icons::ICON_FONT_KEY),
+                    "ICON_FONT_KEY must remain first in icon_family at scale {scale}"
+                );
+
+                let semibold_fam = defs
+                    .families
+                    .get(&semibold_family())
+                    .expect("semibold family registered");
+                let icon_pos = semibold_fam
+                    .iter()
+                    .position(|k| k == icons::ICON_FONT_KEY)
+                    .expect("ICON_FONT_KEY in semibold_family");
+                let sans_sb_pos = semibold_fam
+                    .iter()
+                    .position(|k| k == theme::SANS_SEMIBOLD_KEY)
+                    .expect("SANS_SEMIBOLD_KEY in semibold_family");
+                assert!(
+                    icon_pos < sans_sb_pos,
+                    "ICON_FONT_KEY must precede Inter-SemiBold (PUA collision guard) at scale {scale}"
+                );
+                drop(locked);
+
+                assert!(f.has_glyphs(&font_icon(15.0), icons::PLAY));
+                assert!(f.has_glyphs(&font_icon(15.0), icons::EDIT));
+                assert!(f.has_glyphs(&font_icon(15.0), icons::TRASH));
+                assert!(f.has_glyphs(&font_icon(15.0), icons::ARROW_RIGHT));
+            });
+        }
+    }
+
+    #[test]
     fn toast_manager_queues_and_expires() {
         let mut toasts = ToastManager::new()
             .with_max_visible(3)
@@ -95,6 +165,46 @@ mod tests {
 
         toasts.prune_at(17.0);
         assert!(toasts.is_empty());
+
+        // Deduplicates identical toasts and replaces by prefix.
+        toasts.info("Đã lưu");
+        toasts.info("Đã lưu");
+        assert_eq!(toasts.len(), 1);
+
+        toasts.replace_info_prefix("Giao diện:", "Giao diện: Sáng");
+        toasts.replace_info_prefix("Giao diện:", "Giao diện: Tối");
+        assert_eq!(toasts.len(), 2);
+    }
+
+    #[test]
+    fn badge_tones_meet_wcag_aa_across_all_schemes_and_modes() {
+        let tones = [
+            BadgeTone::Primary,
+            BadgeTone::Success,
+            BadgeTone::Warning,
+            BadgeTone::Danger,
+            BadgeTone::Info,
+            BadgeTone::Neutral,
+        ];
+        let palettes = [
+            ("Matcha Light", Palette::warm_paper_matcha()),
+            ("Matcha Dark", Palette::midnight_cafe()),
+            ("Ocean Light", Palette::ocean_light()),
+            ("Ocean Dark", Palette::ocean_dark()),
+            ("WarmCream Light", Palette::warm_cream_light()),
+            ("WarmCream Dark", Palette::warm_cream_dark()),
+        ];
+        for (name, p) in palettes {
+            for tone in tones {
+                let fg = tone.foreground(&p);
+                let bg = tone.background(&p);
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "Badge contrast failed for {name}/{tone:?}: {ratio:.2}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -117,7 +227,6 @@ mod tests {
             Card::new()
                 .heading("Tổng quan")
                 .subtitle("Hôm nay")
-                .accent_bar(Palette::of(ui.ctx()).primary)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.add(
@@ -196,5 +305,17 @@ mod tests {
         assert_eq!(days_in_month(2025, 2), 28);
         assert_eq!(days_in_month(2026, 11), 30);
         assert_eq!(days_in_month(2026, 12), 31);
+    }
+
+    #[test]
+    fn markdown_lists_empty_tasks_and_inline_styles_render_cleanly() {
+        let ctx = Context::default();
+        install_fonts_and_theme(&ctx, ThemeMode::Dark, 1.0);
+        run_frame(&ctx, RawInput::default(), |_ctx, ui| {
+            MarkdownViewer::new().show(
+                ui,
+                "- [ ]\n- [x] xong\n- một\n1. hai\n**đậm** *nghiêng* ~~gạch~~",
+            );
+        });
     }
 }

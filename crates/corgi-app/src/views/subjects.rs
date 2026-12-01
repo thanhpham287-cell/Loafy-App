@@ -1,55 +1,55 @@
-//! Subject manager view: create subjects (with 7 standard Library subfolders),
-//! edit/delete metadata, and quick-jump to a subject's Files, Notes, or Grades.
+//! Subjects view: clean 2-column card grid + modal creation/editing.
 
-use corgi_core::{now_ms, STANDARD_LIBRARY_SUBFOLDERS};
+use corgi_core::now_ms;
 use corgi_ui::{
-    icons, Badge, BadgeTone, Card, Modal, Palette, StatCard, Tag, UiExt, UiMetrics,
+    blend_opaque, ensure_contrast, icons, with_alpha, ActionButton, ButtonSize, Card, Modal,
+    Palette, Tag, UiExt, UiMetrics,
 };
-use egui::{Color32, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{Color32, RichText, Rounding, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 
 use crate::state::{AppState, AppTab};
+use crate::stickers::{show_sticker, StickerKind};
 use crate::views::study_state::{
-    parse_hex_color, subject_icon_glyph, subfolder_display_name, NotesSubTab,
-    SUBJECT_COLOR_PRESETS, SUBJECT_ICON_PRESETS,
+    parse_hex_color, subject_icon_glyph, NotesSubTab, SUBJECT_COLOR_PRESETS, SUBJECT_ICON_PRESETS,
 };
 
-#[derive(Clone)]
 enum SubjectAction {
     StartEdit(String),
     AskDelete(String),
     JumpFiles(String),
     JumpNotes(String),
-    JumpGrades(String),
-    JumpFlashcards(String),
+    JumpExamPrep(String),
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = Palette::of(ui.ctx());
     let m = UiMetrics::of(ui.ctx());
 
-    ui.horizontal(|ui| {
-        ui.section_title("Quản lý Môn học");
+    // Header: Title + Search + "+ Thêm môn" (L09: concise placeholder & aligned height)
+    ui.horizontal_wrapped(|ui| {
+        ui.section_title("Môn học");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if ui
+                .add(
+                    ActionButton::primary("Thêm môn")
+                        .icon(icons::PLUS)
+                        .size(ButtonSize::Medium),
+                )
+                .clicked()
+            {
+                state.study.subjects.create_modal_open = true;
+            }
             ui.add(
-                TextEdit::singleline(&mut state.study.subjects.search_query)
-                    .hint_text(format!("{} Tìm tên môn hoặc học kỳ...", icons::SEARCH))
-                    .desired_width(240.0),
+                m.singleline_input(&mut state.study.subjects.search_query, "Tìm môn...")
+                    .desired_width((190.0 * m.font_scale).min(ui.available_width().max(130.0))),
             );
         });
     });
+
     ui.space_sm();
 
-    // Summary StatCards
-    let total_subjects = state.workspace.subjects.len().to_string();
-    let total_files = state.workspace.files.len().to_string();
-    let total_subj_notes = state
-        .workspace
-        .notes_index
-        .iter()
-        .filter(|n| n.date.is_none())
-        .count()
-        .to_string();
-
+    // Semester filter tags (only shown if semesters exist)
     let mut distinct_semesters: Vec<String> = state
         .workspace
         .subjects
@@ -60,163 +60,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         .collect();
     distinct_semesters.sort();
     distinct_semesters.dedup();
-    let sem_count = distinct_semesters.len().to_string();
 
-    ui.horizontal_wrapped(|ui| {
-        ui.add(
-            StatCard::new("Tổng số môn học", &total_subjects)
-                .subtitle("7 thư mục chuẩn / môn")
-                .icon(icons::FOLDER_OPEN)
-                .accent(p.primary)
-                .width(190.0),
-        );
-        ui.add(
-            StatCard::new("Tài liệu thư viện", &total_files)
-                .subtitle("Trong Library/")
-                .icon(icons::FILE)
-                .accent(p.secondary)
-                .width(190.0),
-        );
-        ui.add(
-            StatCard::new("Ghi chú môn học", &total_subj_notes)
-                .subtitle("Markdown (.md)")
-                .icon(icons::FILE_TEXT)
-                .accent(p.info)
-                .width(190.0),
-        );
-        ui.add(
-            StatCard::new("Học kỳ", &sem_count)
-                .subtitle("Đang phân loại")
-                .icon(icons::CHECK_CIRCLE)
-                .accent(p.success)
-                .width(170.0),
-        );
-    });
-
-    ui.space_md();
-
-    // Create New Subject Card
-    Card::new()
-        .heading("Thêm môn học mới")
-        .subtitle("Tự động khởi tạo cấu trúc 7 thư mục chuẩn trong Library/<slug>/")
-        .accent_bar(parse_hex_color(&state.study.subjects.new_color, p.primary))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.muted_label("Tên môn học *");
-                    ui.add(
-                        TextEdit::singleline(&mut state.study.subjects.new_name)
-                            .hint_text("VD: Hệ thống thông tin, Giải tích 2...")
-                            .desired_width(250.0),
-                    );
-                });
-
-                ui.vertical(|ui| {
-                    ui.muted_label("Học kỳ");
-                    ui.add(
-                        TextEdit::singleline(&mut state.study.subjects.new_semester)
-                            .hint_text("VD: Học kỳ 2 (2026)")
-                            .desired_width(160.0),
-                    );
-                });
-
-                ui.vertical(|ui| {
-                    ui.muted_label("Biểu tượng");
-                    let cur_icon_label = SUBJECT_ICON_PRESETS
-                        .iter()
-                        .find(|(k, _)| *k == state.study.subjects.new_icon)
-                        .map(|(_, l)| *l)
-                        .unwrap_or("Thư mục");
-                    egui::ComboBox::from_id_salt("new_subject_icon")
-                        .selected_text(format!(
-                            "{} {}",
-                            subject_icon_glyph(&state.study.subjects.new_icon),
-                            cur_icon_label
-                        ))
-                        .width(165.0)
-                        .show_ui(ui, |ui| {
-                            for (key, label) in SUBJECT_ICON_PRESETS {
-                                let selected = state.study.subjects.new_icon == *key;
-                                let display = format!("{} {}", subject_icon_glyph(key), label);
-                                if ui.selectable_label(selected, display).clicked() {
-                                    state.study.subjects.new_icon = (*key).to_string();
-                                }
-                            }
-                        });
-                });
-
-                ui.vertical(|ui| {
-                    ui.muted_label("Màu nhận diện");
-                    render_color_swatches(ui, &mut state.study.subjects.new_color, p.border_strong);
-                });
-            });
-
-            ui.space_sm();
-            ui.horizontal_wrapped(|ui| {
-                let create_btn = egui::Button::new(
-                    RichText::new(format!("{} Tạo môn học", icons::PLUS))
-                        .color(p.on_primary)
-                        .strong(),
-                )
-                .fill(p.primary);
-
-                if ui.add(create_btn).clicked() {
-                    let name = state.study.subjects.new_name.trim().to_string();
-                    if name.is_empty() {
-                        state.toasts.warning("Vui lòng nhập tên môn học");
-                    } else {
-                        let sem = {
-                            let s = state.study.subjects.new_semester.trim();
-                            if s.is_empty() {
-                                None
-                            } else {
-                                Some(s.to_string())
-                            }
-                        };
-                        let color = state.study.subjects.new_color.clone();
-                        let chosen_icon = state.study.subjects.new_icon.clone();
-                        match state.workspace.create_subject(name, color, sem) {
-                            Ok(created) => {
-                                if chosen_icon != "folder" {
-                                    if let Some(s) = state
-                                        .workspace
-                                        .subjects
-                                        .iter_mut()
-                                        .find(|s| s.id == created.id)
-                                    {
-                                        s.icon = chosen_icon;
-                                        let _ = state.workspace.save_subjects();
-                                    }
-                                }
-                                state.study.subjects.new_name.clear();
-                                state.selected_subject_id = Some(created.id);
-                                state.toasts.success(format!(
-                                    "Đã tạo \"{}\" tại {}",
-                                    created.name, created.relative_path
-                                ));
-                            }
-                            Err(err) => {
-                                state
-                                    .toasts
-                                    .error("Không thể tạo môn học", Some(err.to_string()));
-                            }
-                        }
-                    }
-                }
-
-                ui.muted_label("Thư mục tạo tự động:");
-                for sub in STANDARD_LIBRARY_SUBFOLDERS {
-                    ui.add(Badge::new(subfolder_display_name(sub)).tone(BadgeTone::Neutral));
-                }
-            });
-        });
-
-    ui.space_md();
-
-    // Semester filter tags
     if !distinct_semesters.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.muted_label("Lọc học kỳ:");
             let all_sel = state.study.subjects.semester_filter.is_none();
             if Tag::new("Tất cả")
                 .selected(all_sel)
@@ -230,7 +76,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 let sel = state.study.subjects.semester_filter.as_deref() == Some(sem.as_str());
                 if Tag::new(sem)
                     .selected(sel)
-                    .color(p.secondary)
+                    .color(p.primary)
                     .show(ui)
                     .response
                     .clicked()
@@ -262,7 +108,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         .filter(|(_, s)| {
             query.is_empty()
                 || s.name.to_lowercase().contains(&query)
-                || s.slug.to_lowercase().contains(&query)
                 || s.semester
                     .as_deref()
                     .is_some_and(|sem| sem.to_lowercase().contains(&query))
@@ -271,8 +116,26 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         .collect();
 
     if filtered_indices.is_empty() {
-        Card::new().elevated(false).show(ui, |ui| {
-            ui.muted_label("Chưa có môn học nào khớp bộ lọc. Hãy thêm môn học mới ở khung phía trên!");
+        Card::new().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                show_sticker(ui, StickerKind::Avatar, 52.0);
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.strong_label("Chưa có môn học nào");
+                    ui.muted_label("Thêm môn để gom tài liệu, ghi chú và thẻ ôn tập vào một chỗ.");
+                });
+            });
+            ui.space_md();
+            if ui
+                .add(
+                    ActionButton::primary("Thêm môn đầu tiên")
+                        .icon(icons::PLUS)
+                        .size(ButtonSize::Medium),
+                )
+                .clicked()
+            {
+                state.study.subjects.create_modal_open = true;
+            }
         });
     } else {
         let mut pending_action: Option<SubjectAction> = None;
@@ -281,120 +144,39 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             .id_salt("subjects_cards_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for &idx in &filtered_indices {
-                    let subj = &state.workspace.subjects[idx];
-                    let subj_color = parse_hex_color(&subj.color, p.primary);
-                    let icon_glyph = subject_icon_glyph(&subj.icon);
-                    let is_active =
-                        state.selected_subject_id.as_deref() == Some(subj.id.as_str());
-
-                    let file_cnt = state
-                        .workspace
-                        .files
-                        .iter()
-                        .filter(|f| f.subject_id.as_deref() == Some(subj.id.as_str()))
-                        .count();
-                    let note_cnt = state
-                        .workspace
-                        .notes_index
-                        .iter()
-                        .filter(|n| n.subject_id.as_deref() == Some(subj.id.as_str()))
-                        .count();
-                    let task_cnt = state
-                        .workspace
-                        .tasks
-                        .iter()
-                        .filter(|t| {
-                            !t.completed && t.subject_id.as_deref() == Some(subj.id.as_str())
-                        })
-                        .count();
-                    let fc_cnt = state
-                        .workspace
-                        .flashcards
-                        .iter()
-                        .filter(|c| c.subject_id.as_deref() == Some(subj.id.as_str()))
-                        .count();
-
-                    Card::new()
-                        .accent_bar(subj_color)
-                        .border_color(if is_active { subj_color } else { p.border })
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                // Color & icon badge
-                                ui.add(Badge::new(&subj.name).color(subj_color).icon(icon_glyph));
-
-                                if let Some(ref sem) = subj.semester {
-                                    if !sem.trim().is_empty() {
-                                        ui.add(Badge::new(sem).tone(BadgeTone::Info));
-                                    }
-                                }
-                                ui.add(Badge::new(&subj.relative_path).tone(BadgeTone::Neutral));
-                                if is_active {
-                                    ui.add(Badge::new("Đang chọn").tone(BadgeTone::Success));
-                                }
-
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if icons::icon_button(ui, icons::TRASH, "Xóa môn học")
-                                            .clicked()
-                                        {
-                                            pending_action =
-                                                Some(SubjectAction::AskDelete(subj.id.clone()));
-                                        }
-                                        if icons::icon_button(ui, icons::EDIT, "Chỉnh sửa môn học")
-                                            .clicked()
-                                        {
-                                            pending_action =
-                                                Some(SubjectAction::StartEdit(subj.id.clone()));
-                                        }
-                                    },
+                let use_two_cols = ui.available_width() >= 680.0;
+                if use_two_cols {
+                    for pair in filtered_indices.chunks(2) {
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = m.space_md;
+                            ui.columns(2, |cols| {
+                                render_subject_card(
+                                    &mut cols[0],
+                                    state,
+                                    pair[0],
+                                    &p,
+                                    &m,
+                                    &mut pending_action,
                                 );
-                            });
-
-                            ui.space_xs();
-                            ui.horizontal_wrapped(|ui| {
-                                ui.muted_label(format!(
-                                    "{file_cnt} tài liệu  •  {note_cnt} ghi chú  •  {task_cnt} việc cần làm  •  {fc_cnt} flashcards"
-                                ));
-
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .small_button(format!("{} Điểm số", icons::INFO))
-                                            .clicked()
-                                        {
-                                            pending_action =
-                                                Some(SubjectAction::JumpGrades(subj.id.clone()));
-                                        }
-                                        if ui
-                                            .small_button(format!("{} Flashcards", icons::COPY))
-                                            .clicked()
-                                        {
-                                            pending_action = Some(SubjectAction::JumpFlashcards(
-                                                subj.id.clone(),
-                                            ));
-                                        }
-                                        if ui
-                                            .small_button(format!("{} Ghi chú", icons::FILE_TEXT))
-                                            .clicked()
-                                        {
-                                            pending_action =
-                                                Some(SubjectAction::JumpNotes(subj.id.clone()));
-                                        }
-                                        if ui
-                                            .small_button(format!("{} Tài liệu", icons::FOLDER_OPEN))
-                                            .clicked()
-                                        {
-                                            pending_action =
-                                                Some(SubjectAction::JumpFiles(subj.id.clone()));
-                                        }
-                                    },
-                                );
+                                if let Some(&idx2) = pair.get(1) {
+                                    render_subject_card(
+                                        &mut cols[1],
+                                        state,
+                                        idx2,
+                                        &p,
+                                        &m,
+                                        &mut pending_action,
+                                    );
+                                }
                             });
                         });
-                    ui.space_sm();
+                        ui.space_sm();
+                    }
+                } else {
+                    for &idx in &filtered_indices {
+                        render_subject_card(ui, state, idx, &p, &m, &mut pending_action);
+                        ui.space_sm();
+                    }
                 }
             });
 
@@ -403,8 +185,172 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
     }
 
-    render_edit_subject_modal(ui.ctx(), state, &p, &m);
-    render_delete_subject_modal(ui.ctx(), state, &p);
+    render_create_subject_modal(ui.ctx(), state, &p);
+    render_edit_subject_modal(ui.ctx(), state, &p);
+    render_delete_subject_modal(ui.ctx(), state);
+}
+
+fn render_subject_card(
+    ui: &mut Ui,
+    state: &AppState,
+    idx: usize,
+    p: &Palette,
+    m: &UiMetrics,
+    pending_action: &mut Option<SubjectAction>,
+) {
+    let subj = &state.workspace.subjects[idx];
+    let subj_color = parse_hex_color(&subj.color, p.primary);
+    let icon_glyph = subject_icon_glyph(&subj.icon);
+
+    let file_cnt = state
+        .workspace
+        .files
+        .iter()
+        .filter(|f| f.subject_id.as_deref() == Some(subj.id.as_str()))
+        .count();
+    let note_cnt = state
+        .workspace
+        .notes_index
+        .iter()
+        .filter(|n| n.subject_id.as_deref() == Some(subj.id.as_str()))
+        .count();
+
+    let card = Card::new().craft_frame(with_alpha(subj_color, if p.is_dark { 170 } else { 150 }), None);
+    card.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height((128.0 * m.font_scale).round());
+            ui.horizontal(|ui| {
+                // High-contrast rounded colored icon box
+                let box_size = Vec2::splat(38.0);
+                let (box_rect, _) = ui.allocate_exact_size(box_size, Sense::hover());
+                let box_bg = blend_opaque(p.card, subj_color, if p.is_dark { 0.24 } else { 0.14 });
+                let icon_fg = ensure_contrast(subj_color, box_bg, p.text_strong, 4.5);
+                ui.painter()
+                    .rect_filled(box_rect, Rounding::same(10.0), box_bg);
+                ui.painter().rect_stroke(
+                    box_rect,
+                    Rounding::same(10.0),
+                    Stroke::new(1.0_f32, with_alpha(subj_color, if p.is_dark { 110 } else { 75 })),
+                );
+                ui.painter().text(
+                    box_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    icon_glyph,
+                    corgi_ui::font_icon(m.font_lg),
+                    icon_fg,
+                );
+
+                ui.add_space(6.0);
+
+                let card_w = ui.available_width();
+                let title_w = (card_w - 84.0).max(80.0);
+                ui.vertical(|ui| {
+                    ui.set_width(title_w);
+                    ui.set_max_width(title_w);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&subj.name)
+                                .size(m.font_ct)
+                                .color(p.text_strong)
+                                .strong(),
+                        )
+                        .truncate(),
+                    );
+                    let sem_text = subj
+                        .semester
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(sem) = sem_text {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sem)
+                                    .size(m.font_xs)
+                                    .color(p.text_muted),
+                            )
+                            .truncate(),
+                        );
+                    } else {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Chưa gắn học kỳ")
+                                    .size(m.font_xs)
+                                    .color(p.text_faint),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui
+                        .add(
+                            ActionButton::ghost("")
+                                .icon(icons::TRASH)
+                                .size(ButtonSize::Small),
+                        )
+                        .on_hover_text("Xóa môn")
+                        .clicked()
+                    {
+                        *pending_action = Some(SubjectAction::AskDelete(subj.id.clone()));
+                    }
+                    if ui
+                        .add(
+                            ActionButton::ghost("")
+                                .icon(icons::EDIT)
+                                .size(ButtonSize::Small),
+                        )
+                        .on_hover_text("Sửa môn")
+                        .clicked()
+                    {
+                        *pending_action = Some(SubjectAction::StartEdit(subj.id.clone()));
+                    }
+                });
+            });
+
+            ui.space_sm();
+            ui.label(
+                RichText::new(format!("{file_cnt} tài liệu · {note_cnt} ghi chú"))
+                    .size(m.font_sm)
+                    .color(p.text_muted),
+            );
+
+            ui.space_sm();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui
+                    .add(
+                        ActionButton::secondary("Tài liệu")
+                            .icon(icons::FOLDER_OPEN)
+                            .size(ButtonSize::Small),
+                    )
+                    .clicked()
+                {
+                    *pending_action = Some(SubjectAction::JumpFiles(subj.id.clone()));
+                }
+                if ui
+                    .add(
+                        ActionButton::secondary("Ghi chú")
+                            .icon(icons::FILE_TEXT)
+                            .size(ButtonSize::Small),
+                    )
+                    .clicked()
+                {
+                    *pending_action = Some(SubjectAction::JumpNotes(subj.id.clone()));
+                }
+                if ui
+                    .add(
+                        ActionButton::secondary("Ôn thi")
+                            .icon(icons::FILE_TEXT)
+                            .size(ButtonSize::Small),
+                    )
+                    .clicked()
+                {
+                    *pending_action = Some(SubjectAction::JumpExamPrep(subj.id.clone()));
+                }
+            });
+        });
 }
 
 fn handle_subject_action(state: &mut AppState, action: SubjectAction) {
@@ -426,25 +372,24 @@ fn handle_subject_action(state: &mut AppState, action: SubjectAction) {
             state.active_tab = AppTab::Files;
         }
         SubjectAction::JumpNotes(id) => {
+            if !state.flush_dirty_note() {
+                return;
+            }
             state.selected_subject_id = Some(id);
             state.study.notes.tab = NotesSubTab::SubjectNotes;
+            state.study.notes.unload_buffer();
             state.active_tab = AppTab::DailyNotes;
         }
-        SubjectAction::JumpGrades(id) => {
+        SubjectAction::JumpExamPrep(id) => {
             state.selected_subject_id = Some(id);
-            state.active_tab = AppTab::Grades;
-        }
-        SubjectAction::JumpFlashcards(id) => {
-            state.selected_subject_id = Some(id.clone());
-            state.study.flashcards.filter_subject_id = Some(id);
-            state.active_tab = AppTab::Flashcards;
+            state.active_tab = AppTab::ExamPrep;
         }
     }
 }
 
 fn render_color_swatches(ui: &mut Ui, current_hex: &mut String, active_border: Color32) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
         for (name, hex) in SUBJECT_COLOR_PRESETS {
             let color = parse_hex_color(hex, Color32::GRAY);
             let is_sel = current_hex.eq_ignore_ascii_case(hex);
@@ -461,19 +406,121 @@ fn render_color_swatches(ui: &mut Ui, current_hex: &mut String, active_border: C
                     );
                 }
             }
-            if resp.on_hover_text(format!("{name} ({hex})")).clicked() {
+            if resp.on_hover_text(*name).clicked() {
                 *current_hex = (*hex).to_string();
             }
         }
     });
 }
 
-fn render_edit_subject_modal(
-    ctx: &egui::Context,
-    state: &mut AppState,
-    p: &Palette,
-    _m: &UiMetrics,
-) {
+fn render_create_subject_modal(ctx: &egui::Context, state: &mut AppState, p: &Palette) {
+    if !state.study.subjects.create_modal_open {
+        return;
+    }
+
+    let mut open = true;
+    let mut create_clicked = false;
+
+    Modal::new("create_subject_modal", &mut open)
+        .heading("Thêm môn học")
+        .subtitle("Tạo thư mục lưu tài liệu và ghi chú cho môn mới")
+        .max_width(460.0)
+        .footer(|ui| {
+            if ui
+                .add(ActionButton::primary("Tạo môn").icon(icons::PLUS))
+                .clicked()
+            {
+                create_clicked = true;
+            }
+        })
+        .show(ctx, |ui| {
+            ui.strong_label("Tên môn học *");
+            ui.add(
+                TextEdit::singleline(&mut state.study.subjects.new_name)
+                    .hint_text("VD: Giải tích 2, Hệ điều hành...")
+                    .desired_width(f32::INFINITY),
+            );
+
+            ui.space_sm();
+            ui.strong_label("Học kỳ (không bắt buộc)");
+            ui.add(
+                TextEdit::singleline(&mut state.study.subjects.new_semester)
+                    .hint_text("VD: Học kỳ 1")
+                    .desired_width(f32::INFINITY),
+            );
+
+            ui.space_sm();
+            ui.strong_label("Biểu tượng");
+            ui.horizontal_wrapped(|ui| {
+                for (key, label) in SUBJECT_ICON_PRESETS {
+                    let sel = state.study.subjects.new_icon == *key;
+                    if ui
+                        .add(
+                            ActionButton::secondary(*label)
+                                .icon(subject_icon_glyph(key))
+                                .size(ButtonSize::Small)
+                                .active(sel),
+                        )
+                        .clicked()
+                    {
+                        state.study.subjects.new_icon = (*key).to_string();
+                    }
+                }
+            });
+
+            ui.space_sm();
+            ui.strong_label("Màu sắc");
+            render_color_swatches(ui, &mut state.study.subjects.new_color, p.text_strong);
+        });
+
+    if !open {
+        state.study.subjects.create_modal_open = false;
+        return;
+    }
+
+    if create_clicked {
+        let name = state.study.subjects.new_name.trim().to_string();
+        if name.is_empty() {
+            state.toasts.warning("Nhập tên môn học trước đã.");
+            return;
+        }
+        let sem = {
+            let s = state.study.subjects.new_semester.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
+        };
+        let color = state.study.subjects.new_color.clone();
+        let chosen_icon = state.study.subjects.new_icon.clone();
+        match state.workspace.create_subject(name, color, sem) {
+            Ok(created) => {
+                if chosen_icon != "folder" {
+                    if let Some(s) = state
+                        .workspace
+                        .subjects
+                        .iter_mut()
+                        .find(|s| s.id == created.id)
+                    {
+                        s.icon = chosen_icon;
+                        let _ = state.workspace.save_subjects();
+                    }
+                }
+                state.study.subjects.new_name.clear();
+                state.study.subjects.new_semester.clear();
+                state.study.subjects.create_modal_open = false;
+                state.selected_subject_id = Some(created.id);
+                state.toasts.success(format!("Đã thêm môn \"{}\"", created.name));
+            }
+            Err(err) => {
+                state.toasts.error("Không tạo được môn học", Some(err.to_string()));
+            }
+        }
+    }
+}
+
+fn render_edit_subject_modal(ctx: &egui::Context, state: &mut AppState, p: &Palette) {
     let Some(edit_id) = state.study.subjects.editing_id.clone() else {
         return;
     };
@@ -482,16 +529,13 @@ fn render_edit_subject_modal(
     let mut save_clicked = false;
 
     Modal::new("edit_subject_modal", &mut open)
-        .heading("Chỉnh sửa thông tin môn học")
-        .subtitle("Giữ nguyên thư mục Library/<slug> hiện tại để tránh gãy đường dẫn tệp")
+        .heading("Sửa môn học")
+        .max_width(460.0)
         .footer(|ui| {
-            let btn = egui::Button::new(
-                RichText::new(format!("{} Lưu thay đổi", icons::SAVE))
-                    .color(p.on_primary)
-                    .strong(),
-            )
-            .fill(p.primary);
-            if ui.add(btn).clicked() {
+            if ui
+                .add(ActionButton::primary("Lưu lại").icon(icons::SAVE))
+                .clicked()
+            {
                 save_clicked = true;
             }
         })
@@ -515,8 +559,15 @@ fn render_edit_subject_modal(
             ui.horizontal_wrapped(|ui| {
                 for (key, label) in SUBJECT_ICON_PRESETS {
                     let sel = state.study.subjects.edit_icon == *key;
-                    let txt = format!("{} {}", subject_icon_glyph(key), label);
-                    if ui.selectable_label(sel, txt).clicked() {
+                    if ui
+                        .add(
+                            ActionButton::secondary(*label)
+                                .icon(subject_icon_glyph(key))
+                                .size(ButtonSize::Small)
+                                .active(sel),
+                        )
+                        .clicked()
+                    {
                         state.study.subjects.edit_icon = (*key).to_string();
                     }
                 }
@@ -535,7 +586,7 @@ fn render_edit_subject_modal(
     if save_clicked {
         let new_name = state.study.subjects.edit_name.trim().to_string();
         if new_name.is_empty() {
-            state.toasts.warning("Tên môn học không được để trống");
+            state.toasts.warning("Tên môn học không được trống.");
             return;
         }
         if let Some(subj) = state
@@ -562,15 +613,13 @@ fn render_edit_subject_modal(
                 state.toasts.success("Đã cập nhật môn học");
             }
             Err(err) => {
-                state
-                    .toasts
-                    .error("Không thể lưu subjects.json", Some(err.to_string()));
+                state.toasts.error("Không lưu được thay đổi", Some(err.to_string()));
             }
         }
     }
 }
 
-fn render_delete_subject_modal(ctx: &egui::Context, state: &mut AppState, p: &Palette) {
+fn render_delete_subject_modal(ctx: &egui::Context, state: &mut AppState) {
     let Some(del_id) = state.study.subjects.delete_confirm_id.clone() else {
         return;
     };
@@ -587,27 +636,18 @@ fn render_delete_subject_modal(ctx: &egui::Context, state: &mut AppState, p: &Pa
     let mut confirmed = false;
 
     Modal::new("delete_subject_modal", &mut open)
-        .heading("Xác nhận xóa môn học")
-        .subtitle("Các tệp vật lý trong Library/ vẫn được giữ an toàn trên ổ đĩa")
+        .heading("Xóa môn học?")
+        .subtitle("File tài liệu trên máy vẫn được giữ nguyên.")
         .footer(|ui| {
-            let del_btn = egui::Button::new(
-                RichText::new(format!("{} Xóa khỏi danh sách", icons::TRASH))
-                    .color(Color32::WHITE)
-                    .strong(),
-            )
-            .fill(p.danger);
-            if ui.add(del_btn).clicked() {
+            if ui
+                .add(ActionButton::danger("Xóa môn").icon(icons::TRASH))
+                .clicked()
+            {
                 confirmed = true;
             }
         })
         .show(ctx, |ui| {
-            ui.label(format!(
-                "Bạn có chắc muốn xóa môn \"{subj_name}\" khỏi danh sách quản lý?"
-            ));
-            ui.space_xs();
-            ui.muted_label(
-                "Mọi tệp PDF/Word trong thư mục Library của môn học sẽ KHÔNG bị xóa khỏi ổ cứng.",
-            );
+            ui.label(format!("Xóa \"{subj_name}\" khỏi danh sách môn học?"));
         });
 
     if !open {
@@ -620,17 +660,49 @@ fn render_delete_subject_modal(ctx: &egui::Context, state: &mut AppState, p: &Pa
         if state.selected_subject_id.as_deref() == Some(del_id.as_str()) {
             state.selected_subject_id = None;
         }
+        if state.eisenhower.filter_subject_id.as_deref() == Some(del_id.as_str()) {
+            state.eisenhower.filter_subject_id = None;
+        }
+        if state.quick_add.subject_id.as_deref() == Some(del_id.as_str()) {
+            state.quick_add.subject_id = None;
+        }
+        if state.eisenhower.edit_subject_id.as_deref() == Some(del_id.as_str()) {
+            state.eisenhower.edit_subject_id = None;
+        }
         state.workspace.revisions.subjects = state.workspace.revisions.subjects.wrapping_add(1);
         match state.workspace.save_subjects() {
             Ok(()) => {
                 state.toasts.info(format!("Đã xóa môn \"{subj_name}\""));
             }
             Err(err) => {
-                state
-                    .toasts
-                    .error("Lỗi lưu subjects.json", Some(err.to_string()));
+                state.toasts.error("Không xóa được môn", Some(err.to_string()));
             }
         }
         state.study.subjects.delete_confirm_id = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corgi_ui::{contrast_ratio, ThemeMode};
+
+    #[test]
+    fn subject_icon_contrast_meets_wcag_aa_for_all_presets_light_and_dark() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let resolved = mode.resolve();
+            let p = Palette::for_resolved_scheme(resolved, corgi_ui::ColorScheme::default());
+            for (name, hex) in SUBJECT_COLOR_PRESETS {
+                let subj_color = parse_hex_color(hex, p.primary);
+                let box_bg = blend_opaque(p.card, subj_color, if p.is_dark { 0.24 } else { 0.14 });
+                let icon_fg = ensure_contrast(subj_color, box_bg, p.text_strong, 4.5);
+                let ratio = contrast_ratio(icon_fg, box_bg);
+                assert!(
+                    ratio >= 4.5,
+                    "Preset {name} ({hex}) on {:?} contrast {ratio:.2} < 4.5",
+                    mode
+                );
+            }
+        }
     }
 }

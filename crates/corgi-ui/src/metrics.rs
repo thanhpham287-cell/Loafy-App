@@ -3,6 +3,43 @@
 use egui::{Context, FontFamily, FontId, Id, Margin, RichText, Style, TextStyle, Ui, Vec2};
 
 use crate::palette::Palette;
+use crate::theme::{ICON_FAMILY_NAME, SEMIBOLD_FAMILY_NAME, SERIF_FAMILY_NAME};
+
+/// Returns the `FontFamily` for crisp UI semibold headings, sidebar items, and buttons.
+#[inline]
+pub fn semibold_family() -> FontFamily {
+    FontFamily::Name(SEMIBOLD_FAMILY_NAME.into())
+}
+
+/// Returns the `FontFamily` for Craft-style editorial serif titles.
+#[inline]
+pub fn serif_family() -> FontFamily {
+    FontFamily::Name(SERIF_FAMILY_NAME.into())
+}
+
+/// Returns the dedicated `FontFamily` for embedded UI icons (`corgi-icons.ttf`).
+#[inline]
+pub fn icon_family() -> FontFamily {
+    FontFamily::Name(ICON_FAMILY_NAME.into())
+}
+
+/// Builds a semibold [`FontId`] at `size`.
+#[inline]
+pub fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, semibold_family())
+}
+
+/// Builds an editorial serif [`FontId`] at `size`.
+#[inline]
+pub fn font_serif(size: f32) -> FontId {
+    FontId::new(size, serif_family())
+}
+
+/// Builds a dedicated icon [`FontId`] at `size` (`L06`: immune to font-scale fallback shifts).
+#[inline]
+pub fn font_icon(size: f32) -> FontId {
+    FontId::new(size, icon_family())
+}
 
 /// Spacing, typography, and rounding design tokens scaled by `font_scale`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,37 +52,37 @@ pub struct UiMetrics {
     pub font_xs: f32,
     /// Secondary caption text size (`12.5 * scale`).
     pub font_sm: f32,
-    /// Default reading body size (`14.0 * scale`).
+    /// Default reading body size (`15.0 * scale`).
     pub font_md: f32,
-    /// Card / panel title size (`16.0 * scale`).
+    /// Card / panel title size (`17.0 * scale`).
     pub font_ct: f32,
-    /// Section heading size (`18.0 * scale`).
+    /// Section heading size (`20.0 * scale`).
     pub font_lg: f32,
-    /// Page / modal heading size (`21.0 * scale`).
+    /// Page / modal heading size (`25.0 * scale`).
     pub font_xl: f32,
-    /// Hero / Pomodoro timer display size (`28.0 * scale`).
+    /// Hero / Pomodoro timer display size (`30.0 * scale`).
     pub font_2xl: f32,
-    /// Monospace code / numeric text size (`13.0 * scale`).
+    /// Monospace code / numeric text size (`13.5 * scale`).
     pub font_mono: f32,
 
-    // ── Spacing (generous breathing room) ────────────────────────────────────
+    // ── Spacing (generous Craft-like breathing room) ─────────────────────────
     /// Extra-small gap (`4.0`).
     pub space_xs: f32,
     /// Small inline gap (`8.0`).
     pub space_sm: f32,
     /// Standard group gap (`12.0`).
     pub space_md: f32,
-    /// Section gap (`16.0`).
+    /// Section gap (`18.0`).
     pub space_lg: f32,
-    /// Major block gap (`24.0`).
+    /// Major block gap (`26.0`).
     pub space_xl: f32,
 
-    // ── Soft Rounded Corners (8–12px) ────────────────────────────────────────
-    /// Small control radius (`8.0`) — buttons, inputs, chips.
+    // ── Soft Rounded Corners (8–14px) ────────────────────────────────────────
+    /// Small control radius (`8.0`) — buttons, inputs, chips, sidebar pills.
     pub radius_sm: f32,
-    /// Medium container radius (`10.0`) — tooltips, menus, popovers.
+    /// Medium container radius (`10.0`) — attachment cards, menus, popovers.
     pub radius_md: f32,
-    /// Large surface radius (`12.0`) — cards, modals, toasts.
+    /// Large surface radius (`14.0`) — Craft-style document sheets, cards, modals.
     pub radius_lg: f32,
     /// Pill radius (`999.0`) — badges & tags.
     pub radius_pill: f32,
@@ -55,10 +92,12 @@ pub struct UiMetrics {
     pub control_height: f32,
     /// Standard button padding.
     pub button_padding: Vec2,
-    /// Generous inner margin for cards (`16.0`).
+    /// Generous inner margin for cards (`18.0`).
     pub card_padding: f32,
-    /// Default navigation sidebar width (`220.0`).
+    /// Default navigation sidebar width (`232.0`, in 220–240px range).
     pub sidebar_width: f32,
+    /// Centered reading/document sheet max width (`790.0`, in 760–820px range).
+    pub reading_max_width: f32,
 }
 
 impl Default for UiMetrics {
@@ -77,30 +116,31 @@ impl UiMetrics {
         };
         Self {
             font_scale: s,
-            font_xs: 11.0 * s,
-            font_sm: 12.5 * s,
-            font_md: 14.0 * s,
-            font_ct: 16.0 * s,
-            font_lg: 18.0 * s,
-            font_xl: 21.0 * s,
-            font_2xl: 28.0 * s,
-            font_mono: 13.0 * s,
+            font_xs: 12.0 * s,
+            font_sm: 13.5 * s,
+            font_md: 15.0 * s,
+            font_ct: 17.0 * s,
+            font_lg: 20.0 * s,
+            font_xl: 25.0 * s,
+            font_2xl: 30.0 * s,
+            font_mono: 13.5 * s,
 
             space_xs: 4.0,
             space_sm: 8.0,
             space_md: 12.0,
-            space_lg: 16.0,
-            space_xl: 24.0,
+            space_lg: 18.0,
+            space_xl: 26.0,
 
-            radius_sm: 8.0,
-            radius_md: 10.0,
-            radius_lg: 12.0,
+            radius_sm: 9.0,
+            radius_md: 12.0,
+            radius_lg: 16.0,
             radius_pill: 999.0,
 
             control_height: (32.0 * s).max(28.0),
             button_padding: Vec2::new(12.0, 6.0),
-            card_padding: 16.0,
-            sidebar_width: 220.0,
+            card_padding: 20.0,
+            sidebar_width: 232.0,
+            reading_max_width: 790.0,
         }
     }
 
@@ -123,11 +163,11 @@ impl UiMetrics {
             ),
             (
                 TextStyle::Button,
-                FontId::new(self.font_md, FontFamily::Proportional),
+                FontId::new(self.font_sm, semibold_family()),
             ),
             (
                 TextStyle::Heading,
-                FontId::new(self.font_xl, FontFamily::Proportional),
+                FontId::new(self.font_xl, serif_family()),
             ),
             (
                 TextStyle::Monospace,
@@ -157,6 +197,20 @@ impl UiMetrics {
     pub fn of(ctx: &Context) -> Self {
         ctx.data(|d| d.get_temp::<Self>(Self::storage_id()))
             .unwrap_or_default()
+    }
+
+    /// Build a vertically centered single-line [`egui::TextEdit`] with balanced left/right padding.
+    pub fn singleline_input<'t>(
+        &self,
+        text: &'t mut dyn egui::TextBuffer,
+        hint: impl Into<egui::WidgetText>,
+    ) -> egui::TextEdit<'t> {
+        let v_pad = ((self.control_height - self.font_md * 1.2) * 0.5).max(5.0);
+        egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .margin(Margin::symmetric(10.0, v_pad))
+            .vertical_align(egui::Align::Center)
+            .min_size(Vec2::new(0.0, self.control_height))
     }
 }
 
@@ -209,9 +263,8 @@ impl UiExt for Ui {
         let m = UiMetrics::of(self.ctx());
         self.label(
             RichText::new(text.into())
-                .size(m.font_lg)
-                .color(p.text_strong)
-                .strong(),
+                .font(font_serif(m.font_xl))
+                .color(p.text_strong),
         )
     }
 
@@ -220,9 +273,8 @@ impl UiExt for Ui {
         let m = UiMetrics::of(self.ctx());
         self.label(
             RichText::new(text.into())
-                .size(m.font_ct)
-                .color(p.text_strong)
-                .strong(),
+                .font(font_semibold(m.font_ct))
+                .color(p.text_strong),
         )
     }
 
@@ -241,9 +293,8 @@ impl UiExt for Ui {
         let m = UiMetrics::of(self.ctx());
         self.label(
             RichText::new(text.into())
-                .size(m.font_md)
-                .color(p.text_strong)
-                .strong(),
+                .font(font_semibold(m.font_md))
+                .color(p.text_strong),
         )
     }
 }

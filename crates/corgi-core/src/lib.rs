@@ -3,7 +3,6 @@ pub mod eisenhower;
 pub mod error;
 pub mod gpa;
 pub mod models;
-pub mod srs;
 pub mod workspace;
 
 pub use backup::{create_backup, list_backups, restore_backup, BackupInfo, RestoreReport};
@@ -18,16 +17,16 @@ pub use gpa::{
     score_10_to_letter, CumulativeGpaSummary, SemesterGpaSummary, SubjectAverage,
 };
 pub use models::{
-    default_workspace_root, new_id, now_ms, slugify, AmbientPreset, AudioPresets,
-    EisenhowerQuadrant, Flashcard, FsrsCardState, FsrsStateKind, GradeItem, GradeSemester,
-    LibraryFile, NoteIndexItem, PomodoroSession, PomodoroSessionKind, PomodoroStats, Settings,
-    SrsAlgorithm, StickyNote, Subject, SubjectGrades, Task, ThemeMode, TimetableSlot,
+    default_workspace_root, new_id, normalize_nfc, now_ms, slugify, AmbientPreset, AudioPresets,
+    ColorScheme, EisenhowerQuadrant, GradeItem, GradeSemester, LibraryFile, NoteIndexItem,
+    PomodoroSession, PomodoroSessionKind, PomodoroStats, RecentOpenedFile, SchoolLink, Settings,
+    StickyNote,
+    Subject, SubjectGrades, Task, TaskAttachment, ThemeMode, TimetableSlot,
     STANDARD_LIBRARY_SUBFOLDERS,
 };
-pub use srs::{
-    due_card_indices, due_cards, is_card_due, preview_intervals, review_card, review_fsrs,
-    review_sm2, summarize_due, DueSummary, ReviewOutcome, ReviewRating, MS_PER_DAY,
-};
 pub use workspace::{
-    atomic_write_bytes, atomic_write_json, sanitize_relative_path, Workspace, WorkspaceRevisions,
+    active_workspace_config_path, atomic_write_bytes, atomic_write_json,
+    load_saved_workspace_root, load_workspace_root_from, resolve_initial_workspace_root,
+    sanitize_relative_path, save_workspace_root_pointer, save_workspace_root_to, Workspace,
+    WorkspaceRevisions,
 };

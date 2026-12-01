@@ -140,6 +140,8 @@ fn make_text_format(
 ) -> TextFormat {
     let family = if code {
         FontFamily::Monospace
+    } else if bold {
+        crate::metrics::semibold_family()
     } else {
         FontFamily::Proportional
     };
@@ -395,7 +397,7 @@ fn render_markdown_with_scale(ui: &mut Ui, source: &str, heading_scale: f32) {
                 pending_task_marker = None;
             }
             Event::End(TagEnd::Item) => {
-                if !inline.pieces.is_empty() {
+                if !inline.pieces.is_empty() || pending_task_marker.is_some() {
                     let has_links = inline.has_links();
                     let pieces = inline.take_pieces();
                     render_list_item_pieces(
@@ -477,7 +479,7 @@ fn render_markdown_with_scale(ui: &mut Ui, source: &str, heading_scale: f32) {
                 if in_code_block {
                     code_buf.push('\n');
                 } else {
-                    inline.push_text(" ", false);
+                    inline.push_text("\n", false);
                 }
             }
             Event::HardBreak => {
@@ -525,7 +527,7 @@ fn render_blockquote_pieces(
 
 fn render_list_item_pieces(
     ui: &mut Ui,
-    pieces: Vec<InlinePiece>,
+    mut pieces: Vec<InlinePiece>,
     p: &Palette,
     m: &UiMetrics,
     list_stack: &mut [ListKind],
@@ -534,40 +536,86 @@ fn render_list_item_pieces(
 ) {
     let depth = list_stack.len().saturating_sub(1);
     let indent = (depth as f32) * 18.0;
-    let marker = if let Some(checked) = task_marker {
-        if checked {
-            icons::CHECK_CIRCLE.to_owned()
-        } else {
-            "○".to_owned()
-        }
-    } else {
-        match list_stack.last_mut() {
-            Some(ListKind::Ordered(n)) => {
-                let s = format!("{n}.");
-                *n += 1;
-                s
+
+    if task_marker == Some(true) {
+        for piece in &mut pieces {
+            if let InlinePiece::Text { strike, .. } = piece {
+                *strike = true;
             }
-            _ => "•".to_owned(),
         }
-    };
-    let marker_color = match task_marker {
-        Some(true) => p.success,
-        Some(false) => p.text_muted,
-        None => p.primary,
+    }
+    let text_color = if task_marker == Some(true) {
+        Some(p.text_muted)
+    } else {
+        None
     };
 
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         if indent > 0.0 {
             ui.add_space(indent);
         }
-        ui.label(
-            RichText::new(marker)
-                .size(m.font_md)
-                .color(marker_color)
-                .strong(),
-        );
+
+        let line_h = ui
+            .text_style_height(&egui::TextStyle::Body)
+            .max(m.font_md * 1.35);
+
+        match task_marker {
+            Some(checked) => {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(16.0, line_h), egui::Sense::hover());
+                let box_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.min.y + line_h * 0.5),
+                    egui::vec2(14.0, 14.0),
+                );
+                if checked {
+                    ui.painter()
+                        .rect_filled(box_rect, Rounding::same(3.5), p.success);
+                    ui.painter().text(
+                        box_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        icons::CHECK,
+                        crate::metrics::font_icon(10.0),
+                        p.on_primary,
+                    );
+                } else {
+                    ui.painter().rect_stroke(
+                        box_rect,
+                        Rounding::same(3.5),
+                        Stroke::new(1.5_f32, p.border_strong),
+                    );
+                }
+            }
+            None => match list_stack.last_mut() {
+                Some(ListKind::Ordered(n)) => {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(22.0, line_h), egui::Sense::hover());
+                    let label = format!("{n}.");
+                    *n += 1;
+                    ui.painter().text(
+                        egui::pos2(rect.max.x - 1.0, rect.min.y + line_h * 0.5),
+                        egui::Align2::RIGHT_CENTER,
+                        label,
+                        crate::metrics::font_semibold(m.font_sm),
+                        p.primary,
+                    );
+                }
+                _ => {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, line_h), egui::Sense::hover());
+                    let center = egui::pos2(rect.center().x, rect.min.y + line_h * 0.52);
+                    if depth == 0 {
+                        ui.painter().circle_filled(center, 2.6, p.primary);
+                    } else {
+                        ui.painter()
+                            .circle_stroke(center, 2.6, Stroke::new(1.3_f32, p.primary));
+                    }
+                }
+            },
+        }
+
         ui.vertical(|ui| {
-            flush_inline_pieces(ui, pieces, p, m.font_md, None, has_links);
+            flush_inline_pieces(ui, pieces, p, m.font_md, text_color, has_links);
         });
     });
 }

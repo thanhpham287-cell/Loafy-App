@@ -6,7 +6,7 @@ use egui::{
 };
 
 use crate::icons;
-use crate::metrics::UiMetrics;
+use crate::metrics::{font_icon, UiMetrics};
 use crate::palette::{with_alpha, Palette};
 
 type FooterFn<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
@@ -110,10 +110,11 @@ impl<'a> Modal<'a> {
             }
         }
 
-        // Full-screen dimmed backdrop swallowing clicks underneath.
+        // Full-screen dimmed backdrop swallowing clicks underneath (Order::Middle so it
+        // always sits above panels on Order::Background and never above the dialog on Order::Foreground).
         let backdrop_id = self.id.with("backdrop");
         Area::new(backdrop_id)
-            .order(Order::Foreground)
+            .order(Order::Middle)
             .fixed_pos(screen.min)
             .interactable(true)
             .show(ctx, |ui| {
@@ -180,7 +181,7 @@ impl<'a> Modal<'a> {
                                             let close = ui.add(
                                                 egui::Button::new(
                                                     RichText::new(icons::CLOSE)
-                                                        .size(m.font_md)
+                                                        .font(font_icon(m.font_md))
                                                         .color(p.text_muted),
                                                 )
                                                 .frame(false),
