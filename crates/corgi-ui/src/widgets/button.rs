@@ -241,7 +241,7 @@ impl Widget for ActionButton {
                     } else {
                         p.text_strong
                     };
-                    (bg, Stroke::new(1.0, border_col), fg)
+                    (bg, Stroke::new(1.0_f32, border_col), fg)
                 }
                 ButtonVariant::Ghost => {
                     let bg = if !self.enabled {
@@ -282,7 +282,7 @@ impl Widget for ActionButton {
                     let border = if hovered || pressed {
                         Stroke::NONE
                     } else {
-                        Stroke::new(1.0, with_alpha(p.danger, 120))
+                        Stroke::new(1.0_f32, with_alpha(p.danger, 120))
                     };
                     (bg, border, fg)
                 }
@@ -297,7 +297,7 @@ impl Widget for ActionButton {
                 ui.painter().rect_stroke(
                     rect.expand(1.0),
                     rounding,
-                    Stroke::new(2.0, p.focus),
+                    Stroke::new(2.0_f32, p.focus),
                 );
             }
 

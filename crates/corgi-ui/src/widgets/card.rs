@@ -311,7 +311,7 @@ impl Widget for StatCard<'_> {
                 ui.painter().rect_stroke(
                     inner.response.rect,
                     Rounding::same(m.radius_lg),
-                    Stroke::new(1.5, accent),
+                    Stroke::new(1.5_f32, accent),
                 );
             }
             resp

@@ -900,9 +900,9 @@ fn render_task_card(
                 if ui.is_rect_visible(cb_rect) {
                     let cb_fill = if done { p.primary } else { p.card };
                     let cb_stroke = if cb_hit.hovered() {
-                        Stroke::new(1.5, p.focus)
+                        Stroke::new(1.5_f32, p.focus)
                     } else {
-                        Stroke::new(1.5, if done { p.primary } else { p.border_strong })
+                        Stroke::new(1.5_f32, if done { p.primary } else { p.border_strong })
                     };
                     ui.painter()
                         .rect(box_rect, Rounding::same(4.0), cb_fill, cb_stroke);
@@ -1076,7 +1076,7 @@ fn render_task_card(
                             )
                             .min_size(Vec2::splat(32.0))
                             .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::new(1.0, p.border))
+                            .stroke(Stroke::new(1.0_f32, p.border))
                             .rounding(Rounding::same(8.0)),
                         )
                         .on_hover_text("Xóa việc")
@@ -1094,7 +1094,7 @@ fn render_task_card(
                             )
                             .min_size(Vec2::splat(32.0))
                             .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::new(1.0, p.border))
+                            .stroke(Stroke::new(1.0_f32, p.border))
                             .rounding(Rounding::same(8.0)),
                         )
                         .on_hover_text("Sửa việc")
@@ -1112,7 +1112,7 @@ fn render_task_card(
                             )
                             .min_size(Vec2::splat(32.0))
                             .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::new(1.0, p.border))
+                            .stroke(Stroke::new(1.0_f32, p.border))
                             .rounding(Rounding::same(8.0)),
                         )
                         .on_hover_text("Chuyển sang ô khác");

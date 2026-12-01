@@ -94,7 +94,7 @@ impl Widget for Switch<'_> {
                     track_rect,
                     track_rounding,
                     Stroke::new(
-                        1.0,
+                        1.0_f32,
                         if response.hovered() && self.enabled {
                             p.border_strong
                         } else {

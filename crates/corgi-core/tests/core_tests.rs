@@ -40,7 +40,8 @@ impl Drop for TempDir {
     }
 }
 
-const REAL_CORGI_STUDY_DIR: &str = "/Users/thanhpc/app ho\u{0323}c ta\u{0323}\u{0302}p/CorgiStudy";
+const REAL_CORGI_STUDY_DIR_NFD: &str = "/Users/thanhpc/app ho\u{0323}c ta\u{0323}\u{0302}p/CorgiStudy";
+const REAL_CORGI_STUDY_DIR_NFC: &str = "/Users/thanhpc/app học tập/CorgiStudy";
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
@@ -59,11 +60,16 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 #[test]
 fn real_corgi_study_copy_load_and_roundtrip() {
-    let source = Path::new(REAL_CORGI_STUDY_DIR);
+    let source = [REAL_CORGI_STUDY_DIR_NFD, REAL_CORGI_STUDY_DIR_NFC]
+        .into_iter()
+        .map(Path::new)
+        .find(|p| p.exists())
+        .unwrap_or_else(|| Path::new(REAL_CORGI_STUDY_DIR_NFD));
     assert!(
         source.exists(),
-        "expected sample workspace at {}",
-        source.display()
+        "expected sample workspace at {} (or {})",
+        REAL_CORGI_STUDY_DIR_NFD,
+        REAL_CORGI_STUDY_DIR_NFC
     );
 
     let tmp = TempDir::new().unwrap();

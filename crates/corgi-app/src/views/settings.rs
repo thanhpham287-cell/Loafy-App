@@ -116,7 +116,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                                         preview_p.card
                                     })
                                     .stroke(Stroke::new(
-                                        if selected { 2.0 } else { 1.0 },
+                                        if selected { 2.0_f32 } else { 1.0_f32 },
                                         if selected {
                                             preview_p.primary
                                         } else {
@@ -142,7 +142,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                                                 ui.painter().circle_stroke(
                                                     r.center(),
                                                     5.5,
-                                                    Stroke::new(1.0, preview_p.border_strong),
+                                                    Stroke::new(1.0_f32, preview_p.border_strong),
                                                 );
                                             }
                                             ui.add_space(2.0);

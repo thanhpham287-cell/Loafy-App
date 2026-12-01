@@ -134,7 +134,7 @@ impl<'a, T: Copy + PartialEq> SegmentedControl<'a, T> {
         ui.painter().rect_stroke(
             track_rect,
             Rounding::same(m.radius_sm + 2.0),
-            Stroke::new(1.0, p.border),
+            Stroke::new(1.0_f32, p.border),
         );
 
         let mut changed = false;
@@ -157,7 +157,7 @@ impl<'a, T: Copy + PartialEq> SegmentedControl<'a, T> {
                     seg_rect,
                     Rounding::same(m.radius_sm),
                     Stroke::new(
-                        1.0,
+                        1.0_f32,
                         with_alpha(p.primary, if p.is_dark { 150 } else { 110 }),
                     ),
                 );
